@@ -51,3 +51,7 @@ See [`docs/MSI_HANDOFF.md`](docs/MSI_HANDOFF.md) for setting up and building the
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Full design decisions, discovery/pairing flow, and Microsoft Phone Link notes.
 - [`docs/PROTOCOL.md`](docs/PROTOCOL.md) — Local HTTP REST API, MCP server tools, and CLI specification for AI automation.
 - [`docs/MSI_HANDOFF.md`](docs/MSI_HANDOFF.md) — Implementation blueprint for the Windows Rust desktop app.
+
+## License
+
+This project is licensed under the [Apache License 2.0](LICENSE).
