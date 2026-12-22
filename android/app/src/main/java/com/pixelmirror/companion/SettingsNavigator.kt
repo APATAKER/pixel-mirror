@@ -58,6 +58,14 @@ object SettingsNavigator {
         startSafely(context, buildWirelessDebuggingIntent())
     }
 
+    fun openAboutPhone(context: Context) {
+        startSafely(context, buildAboutPhoneIntent())
+    }
+
+    fun openWifiSettings(context: Context) {
+        startSafely(context, buildWifiSettingsIntent())
+    }
+
     private fun startSafely(context: Context, primaryIntent: Intent) {
         try {
             context.startActivity(primaryIntent)

@@ -1,6 +1,8 @@
 package com.pixelmirror.companion.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +22,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeveloperMode
-import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LaptopWindows
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -34,15 +37,20 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,8 +73,9 @@ private val StatusRed = Color(0xFFEF4444)
 fun CompanionScreen(
     status: DeviceStatus,
     onRefresh: () -> Unit,
-    onPrimaryAction: (ReadinessState) -> Unit,
     onOpenWirelessDebugging: () -> Unit,
+    onOpenWifiSettings: () -> Unit,
+    onOpenAboutPhone: () -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -115,7 +124,9 @@ fun CompanionScreen(
         ) {
             StatusHeroCard(
                 status = status,
-                onPrimaryAction = { onPrimaryAction(status.readiness) },
+                onOpenWirelessDebugging = onOpenWirelessDebugging,
+                onOpenWifiSettings = onOpenWifiSettings,
+                onOpenAboutPhone = onOpenAboutPhone,
             )
 
             NetworkInfoCard(
@@ -128,12 +139,10 @@ fun CompanionScreen(
                 },
             )
 
-            QuickChecklistCard(
+            CollapsibleGuideCard(
                 status = status,
-                onOpenWirelessDebugging = onOpenWirelessDebugging,
+                onOpenAboutPhone = onOpenAboutPhone,
             )
-
-            TipsCard()
 
             Spacer(modifier = Modifier.height(12.dp))
         }
@@ -143,32 +152,30 @@ fun CompanionScreen(
 @Composable
 private fun StatusHeroCard(
     status: DeviceStatus,
-    onPrimaryAction: () -> Unit,
+    onOpenWirelessDebugging: () -> Unit,
+    onOpenWifiSettings: () -> Unit,
+    onOpenAboutPhone: () -> Unit,
 ) {
-    val (badgeColor, title, subtitle, buttonLabel) = when (status.readiness) {
-        ReadinessState.READY_FOR_WINDOWS -> Quad(
+    val (badgeColor, title, subtitle) = when (status.readiness) {
+        ReadinessState.READY_FOR_WINDOWS -> Triple(
             StatusGreen,
             "Ready for Windows",
-            "Wireless Debugging is active. Open Pixel Mirror on your Windows 11 PC to connect automatically over Wi-Fi.",
+            "Wireless Debugging is ON. Open Pixel Mirror on Windows to connect, or tap below for the pairing code.",
+        )
+        ReadinessState.NEEDS_WIRELESS_DEBUGGING -> Triple(
+            StatusAmber,
+            "Wireless Debugging is OFF",
+            "Tap below to open Wireless Debugging and toggle it ON or view your pairing code.",
+        )
+        ReadinessState.NEEDS_DEV_OPTIONS -> Triple(
+            StatusAmber,
             "Open Wireless Debugging",
+            "Jump straight to Developer Options to toggle Wireless Debugging or view your pairing code.",
         )
-        ReadinessState.NEEDS_WIRELESS_DEBUGGING -> Quad(
-            StatusAmber,
-            "Enable Wireless Debugging",
-            "Turn on Wireless Debugging so Windows can discover and mirror this Pixel without cables.",
-            "Enable Wireless Debugging",
-        )
-        ReadinessState.NEEDS_DEV_OPTIONS -> Quad(
-            StatusAmber,
-            "Enable Developer Options",
-            "Tap \"Build number\" 7 times in About Phone to unlock Wireless Debugging (one-time setup).",
-            "Open About Phone",
-        )
-        ReadinessState.NEEDS_WIFI -> Quad(
+        ReadinessState.NEEDS_WIFI -> Triple(
             StatusRed,
             "Connect to Wi-Fi",
-            "Join the same local Wi-Fi network as your Windows 11 laptop.",
-            "Open Wi-Fi Settings",
+            "Join the same Wi-Fi network as your Windows 11 PC, then open Wireless Debugging.",
         )
     }
 
@@ -206,18 +213,66 @@ private fun StatusHeroCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Button(
-                onClick = onPrimaryAction,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Settings,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(text = buttonLabel)
+            if (status.readiness == ReadinessState.NEEDS_WIFI) {
+                Button(
+                    onClick = onOpenWifiSettings,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Wifi,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Open Wi-Fi Settings")
+                }
+
+                FilledTonalButton(
+                    onClick = onOpenWirelessDebugging,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeveloperMode,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Open Wireless Debugging")
+                }
+            } else {
+                Button(
+                    onClick = onOpenWirelessDebugging,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeveloperMode,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Open Wireless Debugging & Pairing Code")
+                }
+            }
+
+            if (!status.developerOptionsEnabled) {
+                TextButton(
+                    onClick = onOpenAboutPhone,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "First-time setup? Open About Phone",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
             }
         }
     }
@@ -235,63 +290,56 @@ private fun NetworkInfoCard(
             containerColor = MaterialTheme.colorScheme.surface,
         ),
     ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = if (status.isOnWifi) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
-                        contentDescription = null,
-                        tint = if (status.isOnWifi) MaterialTheme.colorScheme.primary else StatusRed,
+                Icon(
+                    imageVector = if (status.isOnWifi) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
+                    contentDescription = null,
+                    tint = if (status.isOnWifi) MaterialTheme.colorScheme.primary else StatusRed,
+                )
+                Column {
+                    Text(
+                        text = "Local Wi-Fi IP",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Column {
-                        Text(
-                            text = "Local Wi-Fi IP",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = status.wifiIpAddress ?: "Not connected",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                }
-
-                if (!status.wifiIpAddress.isNullOrBlank()) {
-                    IconButton(onClick = { onCopyIp(status.wifiIpAddress) }) {
-                        Icon(
-                            imageVector = Icons.Rounded.ContentCopy,
-                            contentDescription = "Copy IP address",
-                        )
-                    }
+                    Text(
+                        text = status.wifiIpAddress ?: "Not connected",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
             }
 
-            Text(
-                text = "Auto-discovery: mDNS (_adb-tls-connect._tcp) — your Windows PC finds this Pixel even if the IP or port changes.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (!status.wifiIpAddress.isNullOrBlank()) {
+                IconButton(onClick = { onCopyIp(status.wifiIpAddress) }) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy IP address",
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun QuickChecklistCard(
+private fun CollapsibleGuideCard(
     status: DeviceStatus,
-    onOpenWirelessDebugging: () -> Unit,
+    onOpenAboutPhone: () -> Unit,
 ) {
+    var expanded by remember { mutableStateOf(false) }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -299,47 +347,68 @@ private fun QuickChecklistCard(
             containerColor = MaterialTheme.colorScheme.surface,
         ),
     ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = "One-Time Pairing Checklist",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Setup Checklist & Tips",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Collapse guide" else "Expand guide",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
-            ChecklistRow(
-                done = status.isOnWifi && !status.wifiIpAddress.isNullOrBlank(),
-                label = "1. Connected to local Wi-Fi",
-            )
-            ChecklistRow(
-                done = status.developerOptionsEnabled,
-                label = "2. Developer Options unlocked",
-            )
-            ChecklistRow(
-                done = status.wirelessDebuggingEnabled,
-                label = "3. Wireless Debugging switched ON",
-            )
-            ChecklistRow(
-                done = false,
-                label = "4. Tap \"Pair device with pairing code\" once in Settings & enter code in Windows app",
-                icon = Icons.Rounded.LaptopWindows,
-            )
-
-            if (status.developerOptionsEnabled) {
-                FilledTonalButton(
-                    onClick = onOpenWirelessDebugging,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.padding(top = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeveloperMode,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                    ChecklistRow(
+                        done = status.isOnWifi && !status.wifiIpAddress.isNullOrBlank(),
+                        label = "1. Connected to local Wi-Fi",
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Jump to Pairing Code in Settings")
+                    ChecklistRow(
+                        done = status.developerOptionsEnabled,
+                        label = "2. Developer Options unlocked (tap Build number 7× in About Phone once)",
+                    )
+                    ChecklistRow(
+                        done = status.wirelessDebuggingEnabled,
+                        label = "3. Wireless Debugging switched ON",
+                    )
+                    ChecklistRow(
+                        done = false,
+                        label = "4. Tap \"Pair device with pairing code\" in Wireless Debugging and enter the code in Windows",
+                        icon = Icons.Rounded.LaptopWindows,
+                    )
+
+                    Text(
+                        text = "• Tip: Add the \"Pixel Mirror\" Quick Settings tile to jump straight to Wireless Debugging after a reboot without opening this app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    OutlinedButton(
+                        onClick = onOpenAboutPhone,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Open About Phone (One-Time Setup)")
+                    }
                 }
             }
         }
@@ -373,58 +442,3 @@ private fun ChecklistRow(
         )
     }
 }
-
-@Composable
-private fun TipsCard() {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-        ),
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Info,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = "Tips for Pixel 10 & Windows 11",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            Text(
-                text = "• Add the \"Pixel Mirror\" Quick Settings tile to re-enable Wireless Debugging in 1 tap after a phone reboot.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = "• Works alongside Microsoft Phone Link — toggle audio or clipboard sync in the Windows toolbar anytime to avoid overlap.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = "• You can close this app once Wireless Debugging is ON — mirroring and control run directly from Windows.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-private data class Quad<A, B, C, D>(
-    val first: A,
-    val second: B,
-    val third: C,
-    val fourth: D,
-)

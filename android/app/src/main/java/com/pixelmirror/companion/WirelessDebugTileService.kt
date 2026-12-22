@@ -22,7 +22,7 @@ class WirelessDebugTileService : TileService() {
         val status = monitor.readStatus()
         val targetIntent = when (status.readiness) {
             ReadinessState.NEEDS_WIFI -> SettingsNavigator.buildWifiSettingsIntent()
-            ReadinessState.NEEDS_DEV_OPTIONS -> SettingsNavigator.buildAboutPhoneIntent()
+            ReadinessState.NEEDS_DEV_OPTIONS,
             ReadinessState.NEEDS_WIRELESS_DEBUGGING,
             ReadinessState.READY_FOR_WINDOWS,
             -> SettingsNavigator.buildWirelessDebuggingIntent()

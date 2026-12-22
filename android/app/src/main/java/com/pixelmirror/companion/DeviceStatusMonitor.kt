@@ -14,9 +14,11 @@ class DeviceStatusMonitor(private val context: Context) {
 
     fun readStatus(): DeviceStatus {
         val (isOnWifi, wifiIp) = readWifiInfo()
-        val devOptionsEnabled = readGlobalFlag(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED)
         // Android stores Wireless Debugging state in Settings.Global under "adb_wifi_enabled" (API 30+).
         val wirelessDebugEnabled = readGlobalFlag(SETTING_ADB_WIFI_ENABLED)
+        val devOptionsEnabled = wirelessDebugEnabled ||
+            readGlobalFlag(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) ||
+            readSecureFlag(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED)
 
         return DeviceStatus(
             deviceModel = Build.MODEL.ifBlank { "Google Pixel" },
@@ -50,6 +52,14 @@ class DeviceStatusMonitor(private val context: Context) {
     private fun readGlobalFlag(key: String): Boolean {
         return try {
             Settings.Global.getInt(context.contentResolver, key, 0) == 1
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    private fun readSecureFlag(key: String): Boolean {
+        return try {
+            Settings.Secure.getInt(context.contentResolver, key, 0) == 1
         } catch (_: SecurityException) {
             false
         }

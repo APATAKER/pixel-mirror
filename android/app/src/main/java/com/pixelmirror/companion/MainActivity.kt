@@ -47,11 +47,14 @@ class MainActivity : ComponentActivity() {
                 CompanionScreen(
                     status = status,
                     onRefresh = { status = monitor.readStatus() },
-                    onPrimaryAction = { readiness ->
-                        SettingsNavigator.openForReadiness(this@MainActivity, readiness)
-                    },
                     onOpenWirelessDebugging = {
                         SettingsNavigator.openWirelessDebugging(this@MainActivity)
+                    },
+                    onOpenWifiSettings = {
+                        SettingsNavigator.openWifiSettings(this@MainActivity)
+                    },
+                    onOpenAboutPhone = {
+                        SettingsNavigator.openAboutPhone(this@MainActivity)
                     },
                 )
             }
