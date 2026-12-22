@@ -53,6 +53,14 @@ export class VideoPlayer {
   public clearCanvas(): void {
     this.receivedKeyframe = false;
     this.cachedConfig = null;
+    if (this.decoder) {
+      try {
+        this.decoder.close();
+      } catch {
+        // Ignore already closed decoder
+      }
+      this.decoder = null;
+    }
     this.ctx.fillStyle = "#050811";
     this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
   }

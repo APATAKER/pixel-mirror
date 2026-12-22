@@ -111,7 +111,13 @@ impl AdbManager {
         let lower = out.to_ascii_lowercase();
         if lower.contains("failed") || lower.contains("cannot connect") || lower.contains("unable")
         {
-            bail!("adb connect {} failed: {}", addr, out.trim());
+            let tcp_open = tokio::time::timeout(
+                Duration::from_millis(800),
+                tokio::net::TcpStream::connect(addr),
+            )
+            .await
+            .is_ok_and(|res| res.is_ok());
+            bail!("{}", classify_connect_failure(addr, out.trim(), tcp_open));
         }
         Ok(out.trim().to_string())
     }
@@ -121,6 +127,16 @@ impl AdbManager {
             .run_adb(&["disconnect", addr], Duration::from_secs(5))
             .await;
         Ok(())
+    }
+
+    pub async fn prune_offline_devices(&self) {
+        if let Ok(devs) = self.devices().await {
+            for dev in devs {
+                if dev.state == "offline" && dev.serial.contains(':') {
+                    let _ = self.disconnect(&dev.serial).await;
+                }
+            }
+        }
     }
 
     pub async fn devices(&self) -> anyhow::Result<Vec<AdbDeviceEntry>> {
@@ -279,6 +295,23 @@ impl AdbManager {
         cmd.spawn()
             .context("failed to spawn scrcpy-server via adb app_process")
     }
+}
+
+pub fn classify_connect_failure(addr: &str, adb_output: &str, tcp_open: bool) -> String {
+    let lower = adb_output.to_ascii_lowercase();
+    let refused_or_timeout = lower.contains("refused")
+        || lower.contains("10061")
+        || lower.contains("timed out")
+        || lower.contains("10060")
+        || lower.contains("unreachable")
+        || lower.contains("no route");
+
+    if tcp_open && !refused_or_timeout {
+        return format!(
+            "Pairing required: Pixel at {addr} rejected this PC's certificate (forgotten or not yet paired). Tap \"Pair device with pairing code\" on your Pixel, then click Scan Wi-Fi to re-pair."
+        );
+    }
+    format!("adb connect {addr} failed: {adb_output}")
 }
 
 pub fn validate_package_name(pkg: &str) -> anyhow::Result<()> {
@@ -530,5 +563,23 @@ studio-998877\t_adb-tls-pairing._tcp\t192.168.1.42:37123
         assert_eq!(normalize_scrcpy_version("\u{feff}5.1\r\n"), "5.1");
         assert_eq!(normalize_scrcpy_version("v5.1"), "5.1");
         assert_eq!(normalize_scrcpy_version("\u{feff}  \n"), "5.1");
+    }
+
+    #[test]
+    fn classifies_tls_pairing_rejection_vs_connection_refused() {
+        let rejected = classify_connect_failure(
+            "192.168.1.8:34453",
+            "failed to connect to '192.168.1.8:34453'",
+            true,
+        );
+        assert!(rejected.contains("Pairing required"));
+        assert!(rejected.contains("Pair device with pairing code"));
+
+        let refused = classify_connect_failure(
+            "192.168.1.8:41079",
+            "cannot connect to 192.168.1.8:41079: No connection could be made because the target machine actively refused it. (10061)",
+            false,
+        );
+        assert!(refused.starts_with("adb connect 192.168.1.8:41079 failed:"));
     }
 }

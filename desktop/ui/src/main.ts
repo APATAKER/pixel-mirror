@@ -97,6 +97,9 @@ const inputHandler = new InputHandler(canvas, audioPlayer);
 let currentStatus: StatusResponse | null = null;
 let lastOrientation: "portrait" | "landscape" | null = null;
 let currentFps = 0;
+let discoveryInFlight = false;
+let autoScanTimer: number | null = null;
+let lastPairingSignature = "";
 
 const videoPlayer = new VideoPlayer(
   canvas,
@@ -203,26 +206,56 @@ function renderStatus(status: StatusResponse): void {
       errorBanner.textContent = "";
     }
   }
+
+  syncAutoDiscovery(status.state);
 }
 
-async function runDiscovery(): Promise<void> {
-  btnScan.disabled = true;
-  btnScan.textContent = "Scanning…";
+function syncAutoDiscovery(state: StatusResponse["state"]): void {
+  const shouldPoll = state === "disconnected" || state === "error";
+  if (shouldPoll && autoScanTimer === null) {
+    autoScanTimer = window.setInterval(() => {
+      if (
+        !discoveryInFlight &&
+        currentStatus &&
+        (currentStatus.state === "disconnected" || currentStatus.state === "error")
+      ) {
+        void runDiscovery(true);
+      }
+    }, 4000);
+  } else if (!shouldPoll && autoScanTimer !== null) {
+    window.clearInterval(autoScanTimer);
+    autoScanTimer = null;
+  }
+}
+
+async function runDiscovery(silent = false): Promise<void> {
+  if (discoveryInFlight) return;
+  discoveryInFlight = true;
+  if (!silent) {
+    btnScan.disabled = true;
+    btnScan.textContent = "Scanning…";
+  }
   try {
-    const res = await invoke<DiscoveryResult>("discover_devices", { waitMs: 900 });
+    const res = await invoke<DiscoveryResult>("discover_devices", {
+      waitMs: silent ? 500 : 900,
+    });
     renderDiscovery(res);
   } catch (err) {
-    errorBanner.hidden = false;
-    errorBanner.textContent = String(err);
+    if (!silent) {
+      errorBanner.hidden = false;
+      errorBanner.textContent = String(err);
+    }
   } finally {
-    btnScan.disabled = false;
-    btnScan.textContent = "Scan Wi-Fi";
+    discoveryInFlight = false;
+    if (!silent) {
+      btnScan.disabled = false;
+      btnScan.textContent = "Scan Wi-Fi";
+    }
   }
 }
 
 function renderDiscovery(res: DiscoveryResult): void {
   connectList.innerHTML = "";
-  pairingList.innerHTML = "";
 
   const hasConnect = res.connect_services.length > 0 || res.adb_devices.length > 0;
   connectSection.hidden = !hasConnect;
@@ -282,7 +315,20 @@ function renderDiscovery(res: DiscoveryResult): void {
     connectList.append(item);
   }
 
+  const pairingSig = res.pairing_services
+    .map((s) => `${s.instance_name}@${s.host}:${s.port}`)
+    .join("|");
+  const typingInPairing =
+    document.activeElement instanceof HTMLElement &&
+    pairingList.contains(document.activeElement);
+
   pairingSection.hidden = res.pairing_services.length === 0;
+  if (typingInPairing && pairingSig === lastPairingSignature) {
+    return;
+  }
+  lastPairingSignature = pairingSig;
+  pairingList.innerHTML = "";
+
   for (const svc of res.pairing_services) {
     const item = document.createElement("div");
     item.className = "device-item";

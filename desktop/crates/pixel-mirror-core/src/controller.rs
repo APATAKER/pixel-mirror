@@ -135,6 +135,9 @@ impl CoreController {
     pub async fn pair(self: &Arc<Self>, req: PairRequest) -> anyhow::Result<String> {
         let msg = self.adb.pair(&req.host, req.port, &req.code).await?;
         info!("Paired with {}:{} -> {}", req.host, req.port, msg);
+        // Allow Android's Wireless Debugging daemon a brief moment to settle after pairing
+        // and refresh mDNS so the subsequent auto-connect sees the connect service immediately.
+        let _ = self.mdns.discover(&self.adb, 600).await;
         Ok(msg)
     }
 
@@ -171,15 +174,62 @@ impl CoreController {
         }
         self.emit_status().await;
 
-        let target = match self.resolve_connect_target(serial_override).await {
-            Ok(t) => t,
-            Err(e) => {
-                let mut guard = self.state.write().await;
-                guard.connection_state = ConnectionState::Error;
-                guard.last_error = Some(e.to_string());
-                drop(guard);
-                self.emit_status().await;
-                return Err(e);
+        // Clean up any stale offline TCP transports left behind after Wi-Fi drops or port rotations.
+        self.adb.prune_offline_devices().await;
+
+        let start_cfg = {
+            let guard = self.state.read().await;
+            SessionStartConfig::from(&guard.stream)
+        };
+
+        let mut attempt = 0u8;
+        let (target, session, mut event_rx) = loop {
+            attempt += 1;
+            let target = match self.resolve_connect_target(serial_override.clone()).await {
+                Ok(t) => t,
+                Err(e) => {
+                    let mut guard = self.state.write().await;
+                    guard.connection_state = ConnectionState::Error;
+                    guard.last_error = Some(e.to_string());
+                    drop(guard);
+                    self.emit_status().await;
+                    return Err(e);
+                }
+            };
+
+            let (event_tx, event_rx) = mpsc::unbounded_channel::<StatusEvent>();
+            match ScrcpySession::start(
+                self.adb.clone(),
+                target.serial.clone(),
+                start_cfg.clone(),
+                self.stream_hub.clone(),
+                self.clipboard_sync_flag.clone(),
+                event_tx,
+            )
+            .await
+            {
+                Ok(s) => break (target, s, event_rx),
+                Err(e) if attempt == 1 => {
+                    warn!(
+                        "scrcpy startup failed on '{}' ({e}); disconnecting stale transport and retrying once",
+                        target.serial
+                    );
+                    let (h, p) = parse_host_port_from_serial(&target.serial);
+                    if !h.is_empty() && p > 0 {
+                        self.mdns.evict_endpoint(&h, p);
+                    }
+                    let _ = self.adb.disconnect(&target.serial).await;
+                    self.adb.prune_offline_devices().await;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                Err(e) => {
+                    let mut guard = self.state.write().await;
+                    guard.connection_state = ConnectionState::Error;
+                    guard.last_error = Some(e.to_string());
+                    drop(guard);
+                    self.emit_status().await;
+                    return Err(e);
+                }
             }
         };
 
@@ -199,33 +249,6 @@ impl CoreController {
             .get_prop(&serial, "ro.serialno")
             .await
             .unwrap_or_else(|_| serial.clone());
-
-        let start_cfg = {
-            let guard = self.state.read().await;
-            SessionStartConfig::from(&guard.stream)
-        };
-
-        let (event_tx, mut event_rx) = mpsc::unbounded_channel::<StatusEvent>();
-        let session = match ScrcpySession::start(
-            self.adb.clone(),
-            serial.clone(),
-            start_cfg,
-            self.stream_hub.clone(),
-            self.clipboard_sync_flag.clone(),
-            event_tx,
-        )
-        .await
-        {
-            Ok(s) => s,
-            Err(e) => {
-                let mut guard = self.state.write().await;
-                guard.connection_state = ConnectionState::Error;
-                guard.last_error = Some(e.to_string());
-                drop(guard);
-                self.emit_status().await;
-                return Err(e);
-            }
-        };
 
         let (width, height) = session.initial_dimensions();
         let orientation = Orientation::from_dimensions(width, height);
@@ -351,8 +374,14 @@ impl CoreController {
                 Err(e) => e,
             };
 
-            // If Wireless Debugging rotated ports on the same host, probe fresh mDNS and retry.
-            let (host, _) = parse_host_port_from_serial(&trimmed);
+            // If Wireless Debugging rotated ports on the same host, evict stale port, probe fresh mDNS and retry.
+            let (host, old_port) = parse_host_port_from_serial(&trimmed);
+            if !host.is_empty()
+                && old_port > 0
+                && !first_err.to_string().contains("Pairing required")
+            {
+                self.mdns.evict_endpoint(&host, old_port);
+            }
             if !host.is_empty() {
                 let discovery = self.mdns.discover(&self.adb, 500).await;
                 for svc in discovery.connect_services.iter().filter(|s| s.host == host) {
@@ -459,6 +488,10 @@ impl CoreController {
                 }
                 Err(e) => {
                     warn!("adb connect candidate {endpoint} failed: {e}");
+                    let (h, p) = parse_host_port_from_serial(&endpoint);
+                    if !h.is_empty() && p > 0 && !e.to_string().contains("Pairing required") {
+                        self.mdns.evict_endpoint(&h, p);
+                    }
                     last_err = Some(e);
                 }
             }

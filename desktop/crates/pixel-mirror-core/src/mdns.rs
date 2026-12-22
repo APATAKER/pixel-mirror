@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, Instant};
 
 use mdns_sd::{ServiceDaemon, ServiceEvent};
@@ -10,6 +10,7 @@ use crate::types::{DiscoveredService, DiscoveryResult, ServiceKind};
 
 const SERVICE_TLS_CONNECT: &str = "_adb-tls-connect._tcp.local.";
 const SERVICE_TLS_PAIRING: &str = "_adb-tls-pairing._tcp.local.";
+const MIN_REFRESH_INTERVAL: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Clone)]
 struct CachedService {
@@ -21,6 +22,7 @@ struct CachedService {
 pub struct MdnsWatcher {
     daemon: Option<ServiceDaemon>,
     services: Arc<RwLock<HashMap<String, CachedService>>>,
+    last_refresh: StdMutex<Instant>,
 }
 
 impl MdnsWatcher {
@@ -51,7 +53,11 @@ impl MdnsWatcher {
             );
         }
 
-        Self { daemon, services }
+        Self {
+            daemon,
+            services,
+            last_refresh: StdMutex::new(Instant::now()),
+        }
     }
 
     pub fn snapshot(&self) -> Vec<DiscoveredService> {
@@ -61,7 +67,59 @@ impl MdnsWatcher {
             .unwrap_or_default()
     }
 
+    /// Removes a stale endpoint (e.g. rotated Wireless Debugging port that refused TCP)
+    /// from the in-memory mDNS cache so subsequent scans and auto-connects skip it.
+    pub fn evict_endpoint(&self, host: &str, port: u16) {
+        if host.is_empty() || port == 0 {
+            return;
+        }
+        if let Ok(mut guard) = self.services.write() {
+            evict_endpoint_from_map(&mut guard, host, port);
+        }
+    }
+
+    /// Re-starts mDNS browse queries so `mdns-sd` actively sends fresh PTR queries
+    /// instead of waiting on exponential backoff intervals.
+    async fn refresh_browsers_if_due(&self) {
+        let Some(ref daemon) = self.daemon else {
+            return;
+        };
+        let should_refresh = match self.last_refresh.lock() {
+            Ok(mut ts) => {
+                if ts.elapsed() >= MIN_REFRESH_INTERVAL {
+                    *ts = Instant::now();
+                    true
+                } else {
+                    false
+                }
+            }
+            Err(_) => false,
+        };
+        if !should_refresh {
+            return;
+        }
+
+        let _ = daemon.stop_browse(SERVICE_TLS_CONNECT);
+        let _ = daemon.stop_browse(SERVICE_TLS_PAIRING);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        spawn_browser(
+            daemon,
+            SERVICE_TLS_CONNECT,
+            ServiceKind::Connect,
+            self.services.clone(),
+        );
+        spawn_browser(
+            daemon,
+            SERVICE_TLS_PAIRING,
+            ServiceKind::Pairing,
+            self.services.clone(),
+        );
+    }
+
     pub async fn discover(&self, adb: &AdbManager, wait_ms: u64) -> DiscoveryResult {
+        if wait_ms >= 250 {
+            self.refresh_browsers_if_due().await;
+        }
         if wait_ms > 0 {
             tokio::time::sleep(Duration::from_millis(wait_ms)).await;
         }
@@ -168,6 +226,10 @@ fn kind_key(kind: &ServiceKind) -> u8 {
         ServiceKind::Connect => 0,
         ServiceKind::Pairing => 1,
     }
+}
+
+fn evict_endpoint_from_map(map: &mut HashMap<String, CachedService>, host: &str, port: u16) {
+    map.retain(|_, entry| !(entry.service.host == host && entry.service.port == port));
 }
 
 fn spawn_browser(
@@ -277,5 +339,40 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].port, 44205);
         assert_eq!(merged[0].device_name.as_deref(), Some("Pixel 10"));
+    }
+
+    #[test]
+    fn evict_endpoint_removes_only_matching_stale_host_port() {
+        let mut map = HashMap::new();
+        map.insert(
+            "old".to_string(),
+            CachedService {
+                service: DiscoveredService {
+                    kind: ServiceKind::Connect,
+                    instance_name: "adb-58111FDCR0039T-old".to_string(),
+                    host: "192.168.1.8".to_string(),
+                    port: 41079,
+                    device_name: Some("Pixel 10".to_string()),
+                },
+                last_seen: Instant::now(),
+            },
+        );
+        map.insert(
+            "fresh".to_string(),
+            CachedService {
+                service: DiscoveredService {
+                    kind: ServiceKind::Connect,
+                    instance_name: "adb-58111FDCR0039T-fresh".to_string(),
+                    host: "192.168.1.8".to_string(),
+                    port: 34453,
+                    device_name: Some("Pixel 10".to_string()),
+                },
+                last_seen: Instant::now(),
+            },
+        );
+
+        evict_endpoint_from_map(&mut map, "192.168.1.8", 41079);
+        assert_eq!(map.len(), 1);
+        assert_eq!(map["fresh"].service.port, 34453);
     }
 }
