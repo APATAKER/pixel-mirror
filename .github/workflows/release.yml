@@ -114,10 +114,20 @@ jobs:
           npm run build
 
       - if: steps.check.outputs.ready == 'true'
+        name: Cache Tauri CLI
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri.exe
+          key: cargo-tauri-v2-windows-x64-1
+
+      - if: steps.check.outputs.ready == 'true'
         name: Build Tauri CLI & AI tools
+        shell: pwsh
         working-directory: desktop
         run: |
-          cargo install tauri-cli --version "^2" --locked
+          if (-not (Get-Command cargo-tauri -ErrorAction SilentlyContinue)) {
+            cargo install tauri-cli --version "^2" --locked
+          }
           cargo build --release -p pixel-mirror-cli -p pixel-mirror-mcp
 
       - if: steps.check.outputs.ready == 'true'
@@ -150,8 +160,22 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" release-assets/* \
-            --title "Pixel Mirror $RELEASE_TAG" \
-            --generate-notes
+          set -euo pipefail
+          mapfile -t ASSETS < <(find release-assets -type f | sort)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "No release assets found under release-assets/" >&2
+            exit 1
+          fi
+          printf 'Uploading %d release assets:\n' "${#ASSETS[@]}"
+          printf '  - %s\n' "${ASSETS[@]}"
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --repo "$GH_REPO" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+              --repo "$GH_REPO" \
+              --title "Pixel Mirror $RELEASE_TAG" \
+              --generate-notes
+          fi
