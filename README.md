@@ -52,6 +52,17 @@ See [`docs/MSI_HANDOFF.md`](docs/MSI_HANDOFF.md) for setting up and building the
 - [`docs/PROTOCOL.md`](docs/PROTOCOL.md) — Local HTTP REST API, MCP server tools, and CLI specification for AI automation.
 - [`docs/MSI_HANDOFF.md`](docs/MSI_HANDOFF.md) — Implementation blueprint for the Windows Rust desktop app.
 
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- **Scope:** Official Windows release artifacts built from this repository's public GitHub Actions workflow ([`.github/workflows/release.yml`](.github/workflows/release.yml)) — including the NSIS installer (`Pixel.Mirror_*_x64-setup.exe`), MSI installer (`Pixel.Mirror_*_x64_en-US.msi`), `pixel-mirror-cli.exe`, and `pixel-mirror-mcp.exe`. Bundled third-party binaries (such as Google's `adb.exe`) retain their original vendor signatures.
+- **Provenance:** No release binaries are built or signed locally. All signed artifacts are built transparently from tagged commits in [`APATAKER/pixel-mirror`](https://github.com/APATAKER/pixel-mirror) via GitHub Actions.
+- **Team Roles:**
+  - **Committers & Reviewers:** [`@APATAKER`](https://github.com/APATAKER)
+  - **Approvers:** [`@APATAKER`](https://github.com/APATAKER) (requires multi-factor authentication on GitHub and SignPath)
+- **Privacy Policy:** Pixel Mirror operates strictly over your local network (`127.0.0.1` and local Wi-Fi mDNS/TLS). It does not collect telemetry, analytics, or transmit user data to external servers.
+
 ## License
 
 This project is licensed under the [Apache License 2.0](LICENSE).
