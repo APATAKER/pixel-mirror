@@ -177,5 +177,6 @@ jobs:
             gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
               --repo "$GH_REPO" \
               --title "Pixel Mirror $RELEASE_TAG" \
+              --notes "Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). See the [Code Signing Policy](https://github.com/APATAKER/pixel-mirror#code-signing-policy)." \
               --generate-notes
           fi
