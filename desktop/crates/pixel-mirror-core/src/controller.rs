@@ -1,0 +1,1058 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Context};
+use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
+use tracing::{info, warn};
+
+use crate::adb::{format_host_port, AdbManager};
+use crate::config::{
+    clear_paired_device_at, default_config_path, load_config_from, save_config_to, AppConfig,
+};
+use crate::mdns::MdnsWatcher;
+use crate::scrcpy::control::{
+    encode_back_or_screen_on, encode_inject_keycode, encode_inject_scroll, encode_inject_text,
+    encode_inject_touch, encode_set_clipboard, encode_set_display_power, keycode_from_name,
+    split_utf8_chunks, AKEY_EVENT_ACTION_DOWN, AKEY_EVENT_ACTION_UP, AMOTION_EVENT_ACTION_DOWN,
+    AMOTION_EVENT_ACTION_MOVE, AMOTION_EVENT_ACTION_UP, AMOTION_EVENT_BUTTON_PRIMARY,
+    INJECT_TEXT_MAX_BYTES, KEYCODE_ENTER, POINTER_ID_GENERIC_FINGER, POINTER_ID_VIRTUAL_FINGER,
+};
+use crate::scrcpy::session::{ScrcpySession, SessionStartConfig, StatusEvent, StreamHub};
+use crate::types::{
+    ConnectionState, DeviceInfo, DiscoveryResult, Orientation, PairRequest, PairedDevice,
+    PinchRequest, ScrollRequest, SettingsUpdateRequest, StatusResponse, StreamSettings,
+    SwipeRequest, TapRequest, TextRequest, UiNode,
+};
+use crate::ui_tree::parse_ui_tree;
+
+pub type AppScreenshotFn = Arc<dyn Fn() -> anyhow::Result<Vec<u8>> + Send + Sync>;
+
+struct ControllerState {
+    connection_state: ConnectionState,
+    device: Option<DeviceInfo>,
+    stream: StreamSettings,
+    config: AppConfig,
+    last_error: Option<String>,
+    session: Option<ScrcpySession>,
+}
+
+pub struct CoreController {
+    adb: AdbManager,
+    mdns: MdnsWatcher,
+    config_path: PathBuf,
+    stream_hub: Arc<StreamHub>,
+    clipboard_sync_flag: Arc<AtomicBool>,
+    state: Arc<RwLock<ControllerState>>,
+    session_op_lock: Mutex<()>,
+    status_tx: broadcast::Sender<StatusResponse>,
+    clipboard_seq: std::sync::atomic::AtomicU64,
+    app_screenshot_handler: std::sync::RwLock<Option<AppScreenshotFn>>,
+}
+
+impl CoreController {
+    pub fn new(resource_dir_hint: Option<PathBuf>) -> anyhow::Result<Arc<Self>> {
+        let adb = AdbManager::new(resource_dir_hint)?;
+        let config_path = default_config_path();
+        let config = load_config_from(&config_path).unwrap_or_else(|e| {
+            warn!("failed to load config {}: {e}", config_path.display());
+            AppConfig::default()
+        });
+        let stream = StreamSettings::from(&config.settings);
+        let clipboard_sync_flag = Arc::new(AtomicBool::new(stream.clipboard_sync));
+        let mdns = MdnsWatcher::start();
+        let (status_tx, _) = broadcast::channel(64);
+
+        let state = Arc::new(RwLock::new(ControllerState {
+            connection_state: ConnectionState::Disconnected,
+            device: None,
+            stream,
+            config,
+            last_error: None,
+            session: None,
+        }));
+
+        Ok(Arc::new(Self {
+            adb,
+            mdns,
+            config_path,
+            stream_hub: Arc::new(StreamHub::new()),
+            clipboard_sync_flag,
+            state,
+            session_op_lock: Mutex::new(()),
+            status_tx,
+            clipboard_seq: std::sync::atomic::AtomicU64::new(1),
+            app_screenshot_handler: std::sync::RwLock::new(None),
+        }))
+    }
+
+    pub fn set_app_screenshot_handler(&self, handler: AppScreenshotFn) {
+        if let Ok(mut guard) = self.app_screenshot_handler.write() {
+            *guard = Some(handler);
+        }
+    }
+
+    pub async fn app_screenshot_png(&self) -> anyhow::Result<Vec<u8>> {
+        let handler = self
+            .app_screenshot_handler
+            .read()
+            .map_err(|_| anyhow!("app screenshot lock poisoned"))?
+            .clone()
+            .ok_or_else(|| anyhow!("desktop window screenshot handler is not available"))?;
+
+        let bytes = tokio::task::spawn_blocking(move || handler())
+            .await
+            .context("app screenshot capture task panicked")??;
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            bail!("app screenshot handler returned invalid PNG bytes");
+        }
+        Ok(bytes)
+    }
+
+    pub fn stream_hub(&self) -> Arc<StreamHub> {
+        self.stream_hub.clone()
+    }
+
+    pub fn subscribe_status(&self) -> broadcast::Receiver<StatusResponse> {
+        self.status_tx.subscribe()
+    }
+
+    pub async fn status(&self) -> StatusResponse {
+        let guard = self.state.read().await;
+        snapshot_status(&guard)
+    }
+
+    async fn emit_status(&self) {
+        let snap = self.status().await;
+        let _ = self.status_tx.send(snap);
+    }
+
+    pub async fn discover(&self, wait_ms: u64) -> DiscoveryResult {
+        self.mdns.discover(&self.adb, wait_ms).await
+    }
+
+    pub async fn pair(self: &Arc<Self>, req: PairRequest) -> anyhow::Result<String> {
+        let msg = self.adb.pair(&req.host, req.port, &req.code).await?;
+        info!("Paired with {}:{} -> {}", req.host, req.port, msg);
+        Ok(msg)
+    }
+
+    pub async fn connect(
+        self: &Arc<Self>,
+        serial_override: Option<String>,
+    ) -> anyhow::Result<StatusResponse> {
+        let _op = self.session_op_lock.lock().await;
+        self.connect_inner(serial_override).await
+    }
+
+    pub async fn auto_connect_if_paired(self: &Arc<Self>) -> anyhow::Result<StatusResponse> {
+        let paired = {
+            let guard = self.state.read().await;
+            guard.config.paired_device.clone()
+        };
+        let Some(_) = paired else {
+            return Ok(self.status().await);
+        };
+        self.connect(None).await
+    }
+
+    async fn connect_inner(
+        self: &Arc<Self>,
+        serial_override: Option<String>,
+    ) -> anyhow::Result<StatusResponse> {
+        // Stop any existing session first
+        self.stop_session_locked().await;
+
+        {
+            let mut guard = self.state.write().await;
+            guard.connection_state = ConnectionState::Connecting;
+            guard.last_error = None;
+        }
+        self.emit_status().await;
+
+        let target = match self.resolve_connect_target(serial_override).await {
+            Ok(t) => t,
+            Err(e) => {
+                let mut guard = self.state.write().await;
+                guard.connection_state = ConnectionState::Error;
+                guard.last_error = Some(e.to_string());
+                drop(guard);
+                self.emit_status().await;
+                return Err(e);
+            }
+        };
+
+        let serial = target.serial;
+        let model_prop = self
+            .adb
+            .get_prop(&serial, "ro.product.model")
+            .await
+            .unwrap_or_else(|_| "Pixel".to_string());
+        let android_version = self
+            .adb
+            .get_prop(&serial, "ro.build.version.release")
+            .await
+            .unwrap_or_else(|_| "16".to_string());
+        let hw_serial = self
+            .adb
+            .get_prop(&serial, "ro.serialno")
+            .await
+            .unwrap_or_else(|_| serial.clone());
+
+        let start_cfg = {
+            let guard = self.state.read().await;
+            SessionStartConfig::from(&guard.stream)
+        };
+
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel::<StatusEvent>();
+        let session = match ScrcpySession::start(
+            self.adb.clone(),
+            serial.clone(),
+            start_cfg,
+            self.stream_hub.clone(),
+            self.clipboard_sync_flag.clone(),
+            event_tx,
+        )
+        .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                let mut guard = self.state.write().await;
+                guard.connection_state = ConnectionState::Error;
+                guard.last_error = Some(e.to_string());
+                drop(guard);
+                self.emit_status().await;
+                return Err(e);
+            }
+        };
+
+        let (width, height) = session.initial_dimensions();
+        let orientation = Orientation::from_dimensions(width, height);
+        let display_name = if !model_prop.trim().is_empty() {
+            model_prop.trim().to_string()
+        } else if !session.device_name().is_empty() {
+            session.device_name().to_string()
+        } else {
+            "Pixel".to_string()
+        };
+
+        let (parsed_host, parsed_port) = parse_host_port_from_serial(&serial);
+        let mdns_prefix = target.instance_prefix.or_else(|| {
+            if !hw_serial.is_empty() && !hw_serial.contains(':') {
+                Some(format!("adb-{hw_serial}"))
+            } else {
+                None
+            }
+        });
+
+        {
+            let mut guard = self.state.write().await;
+            let (host_str, port_num) = resolve_last_host_port(
+                &parsed_host,
+                parsed_port,
+                &hw_serial,
+                guard.config.paired_device.as_ref(),
+            );
+            let paired = PairedDevice {
+                name: display_name.clone(),
+                serial_id: hw_serial,
+                last_host: host_str,
+                last_port: port_num,
+                mdns_instance_prefix: mdns_prefix,
+                android_version: android_version.clone(),
+            };
+            guard.connection_state = ConnectionState::Connected;
+            guard.last_error = None;
+            guard.stream.physical_screen_on = true;
+            guard.device = Some(DeviceInfo {
+                name: display_name,
+                serial: serial.clone(),
+                android_version,
+                width,
+                height,
+                orientation,
+            });
+            guard.config.paired_device = Some(paired);
+            guard.session = Some(session);
+            if let Err(e) = save_config_to(&self.config_path, &guard.config) {
+                warn!("failed to persist config: {e}");
+            }
+        }
+        self.emit_status().await;
+
+        let ctrl_weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while let Some(ev) = event_rx.recv().await {
+                let Some(ctrl) = ctrl_weak.upgrade() else {
+                    break;
+                };
+                match ev {
+                    StatusEvent::VideoDimensionsChanged {
+                        width,
+                        height,
+                        orientation,
+                    } => {
+                        let mut guard = ctrl.state.write().await;
+                        if let Some(dev) = guard.device.as_mut() {
+                            dev.width = width;
+                            dev.height = height;
+                            dev.orientation = orientation;
+                        }
+                        drop(guard);
+                        ctrl.emit_status().await;
+                    }
+                    StatusEvent::SessionEnded { reason } => {
+                        let mut guard = ctrl.state.write().await;
+                        if guard.connection_state == ConnectionState::Connected {
+                            guard.connection_state = ConnectionState::Disconnected;
+                            guard.device = None;
+                            guard.session = None;
+                            guard.stream.physical_screen_on = true;
+                            if let Some(r) = reason {
+                                guard.last_error = Some(r);
+                            }
+                            drop(guard);
+                            ctrl.emit_status().await;
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+
+        Ok(self.status().await)
+    }
+
+    async fn resolve_connect_target(
+        &self,
+        serial_override: Option<String>,
+    ) -> anyhow::Result<ResolvedTarget> {
+        if let Some(serial) = serial_override.filter(|s| !s.trim().is_empty()) {
+            let trimmed = serial.trim().to_string();
+            let devs = self.adb.devices().await.unwrap_or_default();
+            let already_online = devs
+                .iter()
+                .any(|d| d.serial == trimmed && d.state == "device");
+            if already_online || !trimmed.contains(':') {
+                return Ok(ResolvedTarget {
+                    serial: trimmed,
+                    instance_prefix: None,
+                });
+            }
+
+            let first_err = match self.adb.connect(&trimmed).await {
+                Ok(_) => {
+                    return Ok(ResolvedTarget {
+                        serial: trimmed,
+                        instance_prefix: None,
+                    });
+                }
+                Err(e) => e,
+            };
+
+            // If Wireless Debugging rotated ports on the same host, probe fresh mDNS and retry.
+            let (host, _) = parse_host_port_from_serial(&trimmed);
+            if !host.is_empty() {
+                let discovery = self.mdns.discover(&self.adb, 500).await;
+                for svc in discovery.connect_services.iter().filter(|s| s.host == host) {
+                    let fresh_ep = format_host_port(&svc.host, svc.port);
+                    if fresh_ep != trimmed && self.adb.connect(&fresh_ep).await.is_ok() {
+                        return Ok(ResolvedTarget {
+                            serial: fresh_ep,
+                            instance_prefix: extract_adb_prefix(&svc.instance_name),
+                        });
+                    }
+                }
+                if let Some(dev) = discovery.adb_devices.iter().find(|d| {
+                    d.state == "device"
+                        && (d.serial.starts_with(&host)
+                            || d.serial.contains("_adb-tls-connect._tcp"))
+                }) {
+                    return Ok(ResolvedTarget {
+                        serial: dev.serial.clone(),
+                        instance_prefix: None,
+                    });
+                }
+            }
+
+            return Err(first_err);
+        }
+
+        let paired = {
+            let guard = self.state.read().await;
+            guard.config.paired_device.clone()
+        };
+
+        let discovery = self.mdns.discover(&self.adb, 900).await;
+        let mut candidates: Vec<(String, bool, Option<String>)> = Vec::new();
+        let mut push_candidate = |serial: String, needs_connect: bool, prefix: Option<String>| {
+            if !candidates.iter().any(|(s, _, _)| s == &serial) {
+                candidates.push((serial, needs_connect, prefix));
+            }
+        };
+
+        if let Some(ref p) = paired {
+            for svc in discovery.connect_services.iter().filter(|s| {
+                p.mdns_instance_prefix
+                    .as_deref()
+                    .is_some_and(|pref| s.instance_name.starts_with(pref))
+                    || s.host == p.last_host
+            }) {
+                push_candidate(
+                    format_host_port(&svc.host, svc.port),
+                    true,
+                    extract_adb_prefix(&svc.instance_name),
+                );
+            }
+
+            for dev in discovery.adb_devices.iter().filter(|d| {
+                d.state == "device"
+                    && (d.serial == p.serial_id
+                        || (!p.last_host.is_empty() && d.serial.starts_with(&p.last_host))
+                        || p.mdns_instance_prefix
+                            .as_deref()
+                            .is_some_and(|pref| d.serial.starts_with(pref)))
+            }) {
+                push_candidate(dev.serial.clone(), false, p.mdns_instance_prefix.clone());
+            }
+        }
+
+        if discovery.connect_services.len() == 1 || paired.is_none() {
+            for svc in &discovery.connect_services {
+                push_candidate(
+                    format_host_port(&svc.host, svc.port),
+                    true,
+                    extract_adb_prefix(&svc.instance_name),
+                );
+            }
+        }
+
+        for dev in discovery.adb_devices.iter().filter(|d| d.state == "device") {
+            push_candidate(dev.serial.clone(), false, None);
+        }
+
+        if let Some(ref p) = paired {
+            if !p.last_host.is_empty() && p.last_port > 0 {
+                push_candidate(
+                    format_host_port(&p.last_host, p.last_port),
+                    true,
+                    p.mdns_instance_prefix.clone(),
+                );
+            }
+        }
+
+        let mut last_err: Option<anyhow::Error> = None;
+        for (endpoint, needs_connect, prefix) in candidates {
+            if !needs_connect {
+                return Ok(ResolvedTarget {
+                    serial: endpoint,
+                    instance_prefix: prefix,
+                });
+            }
+            match self.adb.connect(&endpoint).await {
+                Ok(_) => {
+                    return Ok(ResolvedTarget {
+                        serial: endpoint,
+                        instance_prefix: prefix,
+                    });
+                }
+                Err(e) => {
+                    warn!("adb connect candidate {endpoint} failed: {e}");
+                    last_err = Some(e);
+                }
+            }
+        }
+
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+
+        bail!("No Pixel Wireless Debugging device found. Ensure Wireless Debugging is ON in Pixel Settings or Pixel Mirror Companion.")
+    }
+
+    pub async fn disconnect(self: &Arc<Self>) -> anyhow::Result<StatusResponse> {
+        let _op = self.session_op_lock.lock().await;
+        self.stop_session_locked().await;
+        {
+            let mut guard = self.state.write().await;
+            guard.connection_state = ConnectionState::Disconnected;
+            guard.device = None;
+            guard.last_error = None;
+            guard.stream.physical_screen_on = true;
+        }
+        self.emit_status().await;
+        Ok(self.status().await)
+    }
+
+    pub async fn unpair(self: &Arc<Self>) -> anyhow::Result<StatusResponse> {
+        let _op = self.session_op_lock.lock().await;
+        let last_serial = {
+            let guard = self.state.read().await;
+            guard.device.as_ref().map(|d| d.serial.clone()).or_else(|| {
+                guard
+                    .config
+                    .paired_device
+                    .as_ref()
+                    .filter(|p| !p.last_host.is_empty() && p.last_port > 0)
+                    .map(|p| format_host_port(&p.last_host, p.last_port))
+            })
+        };
+        self.stop_session_locked().await;
+        if let Some(s) = last_serial {
+            let _ = self.adb.disconnect(&s).await;
+        }
+        let cfg = clear_paired_device_at(&self.config_path)?;
+        {
+            let mut guard = self.state.write().await;
+            guard.connection_state = ConnectionState::Disconnected;
+            guard.device = None;
+            guard.last_error = None;
+            guard.stream.physical_screen_on = true;
+            guard.config = cfg;
+        }
+        self.emit_status().await;
+        Ok(self.status().await)
+    }
+
+    async fn stop_session_locked(&self) {
+        let (session_opt, restore_power) = {
+            let mut guard = self.state.write().await;
+            let restore = !guard.stream.physical_screen_on;
+            guard.stream.physical_screen_on = true;
+            (guard.session.take(), restore)
+        };
+        if let Some(session) = session_opt {
+            session.stop(restore_power).await;
+        }
+        self.stream_hub.clear_cache();
+    }
+
+    pub async fn shutdown(self: &Arc<Self>) {
+        let _ = self.disconnect().await;
+    }
+
+    async fn active_device_dims(&self) -> anyhow::Result<(u16, u16)> {
+        let guard = self.state.read().await;
+        let dev = guard
+            .device
+            .as_ref()
+            .ok_or_else(|| anyhow!("no device connected"))?;
+        Ok((dev.width as u16, dev.height as u16))
+    }
+
+    async fn active_serial(&self) -> anyhow::Result<String> {
+        let guard = self.state.read().await;
+        guard
+            .device
+            .as_ref()
+            .map(|d| d.serial.clone())
+            .ok_or_else(|| anyhow!("no device connected"))
+    }
+
+    async fn send_control(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
+        let guard = self.state.read().await;
+        let session = guard
+            .session
+            .as_ref()
+            .ok_or_else(|| anyhow!("no active mirroring session"))?;
+        session.send_control(bytes)
+    }
+
+    pub async fn screenshot_png(&self) -> anyhow::Result<Vec<u8>> {
+        let serial = self.active_serial().await?;
+        self.adb.screencap_png(&serial).await
+    }
+
+    pub async fn ui_tree(&self, include_invisible: bool) -> anyhow::Result<Vec<UiNode>> {
+        let serial = self.active_serial().await?;
+        let xml = self.adb.dump_ui_xml(&serial).await?;
+        parse_ui_tree(&xml, include_invisible)
+    }
+
+    pub async fn tap(&self, req: TapRequest) -> anyhow::Result<()> {
+        let (w, h) = self.active_device_dims().await?;
+        let (x, y) = resolve_coords(req.x, req.y, req.normalized, w, h);
+        self.send_control(encode_inject_touch(
+            AMOTION_EVENT_ACTION_DOWN,
+            POINTER_ID_GENERIC_FINGER,
+            x,
+            y,
+            w,
+            h,
+            1.0,
+            AMOTION_EVENT_BUTTON_PRIMARY,
+            AMOTION_EVENT_BUTTON_PRIMARY,
+        ))
+        .await?;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        self.send_control(encode_inject_touch(
+            AMOTION_EVENT_ACTION_UP,
+            POINTER_ID_GENERIC_FINGER,
+            x,
+            y,
+            w,
+            h,
+            0.0,
+            AMOTION_EVENT_BUTTON_PRIMARY,
+            0,
+        ))
+        .await
+    }
+
+    pub async fn long_press(&self, req: crate::types::LongPressRequest) -> anyhow::Result<()> {
+        let (w, h) = self.active_device_dims().await?;
+        let (x, y) = resolve_coords(req.x, req.y, req.normalized, w, h);
+        self.send_control(encode_inject_touch(
+            AMOTION_EVENT_ACTION_DOWN,
+            POINTER_ID_GENERIC_FINGER,
+            x,
+            y,
+            w,
+            h,
+            1.0,
+            AMOTION_EVENT_BUTTON_PRIMARY,
+            AMOTION_EVENT_BUTTON_PRIMARY,
+        ))
+        .await?;
+        tokio::time::sleep(Duration::from_millis(req.duration_ms.clamp(100, 5000))).await;
+        self.send_control(encode_inject_touch(
+            AMOTION_EVENT_ACTION_UP,
+            POINTER_ID_GENERIC_FINGER,
+            x,
+            y,
+            w,
+            h,
+            0.0,
+            AMOTION_EVENT_BUTTON_PRIMARY,
+            0,
+        ))
+        .await
+    }
+
+    pub async fn swipe(&self, req: SwipeRequest) -> anyhow::Result<()> {
+        let (w, h) = self.active_device_dims().await?;
+        let (x1, y1) = resolve_coords(req.x1, req.y1, req.normalized, w, h);
+        let (x2, y2) = resolve_coords(req.x2, req.y2, req.normalized, w, h);
+        let duration = req.duration_ms.clamp(40, 3000);
+        let steps = ((duration / 12) as usize).clamp(4, 60);
+        let step_delay = Duration::from_millis(duration / steps as u64);
+
+        self.send_control(encode_inject_touch(
+            AMOTION_EVENT_ACTION_DOWN,
+            POINTER_ID_GENERIC_FINGER,
+            x1,
+            y1,
+            w,
+            h,
+            1.0,
+            AMOTION_EVENT_BUTTON_PRIMARY,
+            AMOTION_EVENT_BUTTON_PRIMARY,
+        ))
+        .await?;
+
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let xi = (x1 as f64 + (x2 - x1) as f64 * t).round() as i32;
+            let yi = (y1 as f64 + (y2 - y1) as f64 * t).round() as i32;
+            tokio::time::sleep(step_delay).await;
+            self.send_control(encode_inject_touch(
+                AMOTION_EVENT_ACTION_MOVE,
+                POINTER_ID_GENERIC_FINGER,
+                xi,
+                yi,
+                w,
+                h,
+                1.0,
+                0,
+                AMOTION_EVENT_BUTTON_PRIMARY,
+            ))
+            .await?;
+        }
+
+        self.send_control(encode_inject_touch(
+            AMOTION_EVENT_ACTION_UP,
+            POINTER_ID_GENERIC_FINGER,
+            x2,
+            y2,
+            w,
+            h,
+            0.0,
+            AMOTION_EVENT_BUTTON_PRIMARY,
+            0,
+        ))
+        .await
+    }
+
+    pub async fn scroll(&self, req: ScrollRequest) -> anyhow::Result<()> {
+        let (w, h) = self.active_device_dims().await?;
+        let (x, y) = resolve_coords(req.x, req.y, req.normalized, w, h);
+        self.send_control(encode_inject_scroll(x, y, w, h, req.dx, req.dy, 0))
+            .await
+    }
+
+    pub async fn pinch(&self, req: PinchRequest) -> anyhow::Result<()> {
+        let (w, h) = self.active_device_dims().await?;
+        let (cx, cy) = resolve_coords(req.x, req.y, req.normalized, w, h);
+        let scale = req.scale.clamp(0.2, 4.0);
+        let min_dim = (w.min(h) as f64) * 0.22;
+        let start_half = if scale >= 1.0 {
+            min_dim * 0.45
+        } else {
+            min_dim * 1.15
+        };
+        let end_half = (start_half * scale).clamp(24.0, min_dim * 1.8);
+        let steps = ((req.duration_ms.clamp(60, 2000) / 16) as usize).clamp(4, 30);
+        let step_delay = Duration::from_millis(req.duration_ms.clamp(60, 2000) / steps as u64);
+
+        let p1_start = ((cx as f64 - start_half).round() as i32).clamp(0, w as i32 - 1);
+        let p2_start = ((cx as f64 + start_half).round() as i32).clamp(0, w as i32 - 1);
+
+        self.send_control(encode_inject_touch(
+            AMOTION_EVENT_ACTION_DOWN,
+            POINTER_ID_GENERIC_FINGER,
+            p1_start,
+            cy,
+            w,
+            h,
+            1.0,
+            0,
+            0,
+        ))
+        .await?;
+        self.send_control(encode_inject_touch(
+            AMOTION_EVENT_ACTION_DOWN,
+            POINTER_ID_VIRTUAL_FINGER,
+            p2_start,
+            cy,
+            w,
+            h,
+            1.0,
+            0,
+            0,
+        ))
+        .await?;
+
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let half = start_half + (end_half - start_half) * t;
+            let p1x = ((cx as f64 - half).round() as i32).clamp(0, w as i32 - 1);
+            let p2x = ((cx as f64 + half).round() as i32).clamp(0, w as i32 - 1);
+            tokio::time::sleep(step_delay).await;
+            self.send_control(encode_inject_touch(
+                AMOTION_EVENT_ACTION_MOVE,
+                POINTER_ID_GENERIC_FINGER,
+                p1x,
+                cy,
+                w,
+                h,
+                1.0,
+                0,
+                0,
+            ))
+            .await?;
+            self.send_control(encode_inject_touch(
+                AMOTION_EVENT_ACTION_MOVE,
+                POINTER_ID_VIRTUAL_FINGER,
+                p2x,
+                cy,
+                w,
+                h,
+                1.0,
+                0,
+                0,
+            ))
+            .await?;
+        }
+
+        let p1_end = ((cx as f64 - end_half).round() as i32).clamp(0, w as i32 - 1);
+        let p2_end = ((cx as f64 + end_half).round() as i32).clamp(0, w as i32 - 1);
+        self.send_control(encode_inject_touch(
+            AMOTION_EVENT_ACTION_UP,
+            POINTER_ID_VIRTUAL_FINGER,
+            p2_end,
+            cy,
+            w,
+            h,
+            0.0,
+            0,
+            0,
+        ))
+        .await?;
+        self.send_control(encode_inject_touch(
+            AMOTION_EVENT_ACTION_UP,
+            POINTER_ID_GENERIC_FINGER,
+            p1_end,
+            cy,
+            w,
+            h,
+            0.0,
+            0,
+            0,
+        ))
+        .await
+    }
+
+    pub async fn type_text(&self, req: TextRequest) -> anyhow::Result<()> {
+        for chunk in split_utf8_chunks(&req.text, INJECT_TEXT_MAX_BYTES) {
+            self.send_control(encode_inject_text(chunk)).await?;
+        }
+        if req.submit {
+            self.send_keycode_press(KEYCODE_ENTER).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn key_event(&self, key_name: &str) -> anyhow::Result<()> {
+        let keycode = keycode_from_name(key_name)
+            .with_context(|| format!("unsupported Android key name: '{key_name}'"))?;
+        self.send_keycode_press(keycode).await
+    }
+
+    pub async fn send_keycode_press(&self, keycode: u32) -> anyhow::Result<()> {
+        self.send_control(encode_inject_keycode(AKEY_EVENT_ACTION_DOWN, keycode, 0, 0))
+            .await?;
+        self.send_control(encode_inject_keycode(AKEY_EVENT_ACTION_UP, keycode, 0, 0))
+            .await
+    }
+
+    pub async fn send_back_or_wake(&self) -> anyhow::Result<()> {
+        self.send_control(encode_back_or_screen_on(AKEY_EVENT_ACTION_DOWN))
+            .await?;
+        self.send_control(encode_back_or_screen_on(AKEY_EVENT_ACTION_UP))
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_raw_touch(
+        &self,
+        action: u8,
+        pointer_id: u64,
+        x: i32,
+        y: i32,
+        screen_width: u16,
+        screen_height: u16,
+        pressure: f32,
+        action_button: u32,
+        buttons: u32,
+    ) -> anyhow::Result<()> {
+        self.send_control(encode_inject_touch(
+            action,
+            pointer_id,
+            x,
+            y,
+            screen_width,
+            screen_height,
+            pressure,
+            action_button,
+            buttons,
+        ))
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_raw_scroll(
+        &self,
+        x: i32,
+        y: i32,
+        screen_width: u16,
+        screen_height: u16,
+        hscroll: f32,
+        vscroll: f32,
+        buttons: u32,
+    ) -> anyhow::Result<()> {
+        self.send_control(encode_inject_scroll(
+            x,
+            y,
+            screen_width,
+            screen_height,
+            hscroll,
+            vscroll,
+            buttons,
+        ))
+        .await
+    }
+
+    pub async fn send_raw_key(
+        &self,
+        action: u8,
+        keycode: u32,
+        repeat: u32,
+        metastate: u32,
+    ) -> anyhow::Result<()> {
+        self.send_control(encode_inject_keycode(action, keycode, repeat, metastate))
+            .await
+    }
+
+    pub async fn set_clipboard(&self, text: &str, paste: bool) -> anyhow::Result<()> {
+        let seq = self.clipboard_seq.fetch_add(1, Ordering::Relaxed);
+        self.send_control(encode_set_clipboard(seq, paste, text))
+            .await
+    }
+
+    pub async fn launch_app(&self, package_name: &str) -> anyhow::Result<()> {
+        let serial = self.active_serial().await?;
+        self.adb.launch_app(&serial, package_name).await
+    }
+
+    pub async fn set_display_power(&self, on: bool) -> anyhow::Result<StatusResponse> {
+        self.send_control(encode_set_display_power(on)).await?;
+        {
+            let mut guard = self.state.write().await;
+            guard.stream.physical_screen_on = on;
+        }
+        self.emit_status().await;
+        Ok(self.status().await)
+    }
+
+    pub async fn update_settings(
+        self: &Arc<Self>,
+        req: SettingsUpdateRequest,
+    ) -> anyhow::Result<StatusResponse> {
+        let _op = self.session_op_lock.lock().await;
+        let (needs_restart, active_serial) = {
+            let mut guard = self.state.write().await;
+            let mut restart = false;
+
+            if let Some(preset) = req.preset {
+                if guard.stream.preset != preset {
+                    guard.config.settings.preset = preset;
+                    guard.stream.preset = preset;
+                    guard.stream.max_size = preset.max_size();
+                    guard.stream.max_fps = preset.max_fps();
+                    guard.stream.video_bitrate_bps = preset.video_bitrate_bps();
+                    restart = true;
+                }
+            }
+            if let Some(audio) = req.audio_enabled {
+                if guard.stream.audio_enabled != audio {
+                    guard.config.settings.audio_enabled = audio;
+                    guard.stream.audio_enabled = audio;
+                    restart = true;
+                }
+            }
+            if let Some(clip) = req.clipboard_sync {
+                if guard.stream.clipboard_sync != clip {
+                    guard.config.settings.clipboard_sync = clip;
+                    guard.stream.clipboard_sync = clip;
+                    self.clipboard_sync_flag.store(clip, Ordering::Relaxed);
+                    restart = true;
+                }
+            }
+
+            if let Err(e) = save_config_to(&self.config_path, &guard.config) {
+                warn!("failed to save updated settings: {e}");
+            }
+
+            let serial = guard.device.as_ref().map(|d| d.serial.clone());
+            (restart, serial)
+        };
+
+        if needs_restart {
+            if let Some(serial) = active_serial {
+                self.connect_inner(Some(serial)).await?;
+                return Ok(self.status().await);
+            }
+        }
+
+        self.emit_status().await;
+        Ok(self.status().await)
+    }
+}
+
+struct ResolvedTarget {
+    serial: String,
+    instance_prefix: Option<String>,
+}
+
+fn snapshot_status(guard: &ControllerState) -> StatusResponse {
+    StatusResponse {
+        state: guard.connection_state,
+        device: guard.device.clone(),
+        stream: guard.stream.clone(),
+        paired_device: guard.config.paired_device.clone(),
+        last_error: guard.last_error.clone(),
+    }
+}
+
+fn resolve_coords(x: f64, y: f64, normalized: bool, width: u16, height: u16) -> (i32, i32) {
+    let max_x = i32::from(width.saturating_sub(1));
+    let max_y = i32::from(height.saturating_sub(1));
+    if normalized {
+        let px = (x.clamp(0.0, 1.0) * f64::from(width)).round() as i32;
+        let py = (y.clamp(0.0, 1.0) * f64::from(height)).round() as i32;
+        (px.clamp(0, max_x), py.clamp(0, max_y))
+    } else {
+        (
+            (x.round() as i32).clamp(0, max_x),
+            (y.round() as i32).clamp(0, max_y),
+        )
+    }
+}
+
+fn parse_host_port_from_serial(serial: &str) -> (String, u16) {
+    if let Some((raw_host, raw_port)) = serial.rsplit_once(':') {
+        if let Ok(port) = raw_port.parse::<u16>() {
+            let host = raw_host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_string();
+            return (host, port);
+        }
+    }
+    (String::new(), 0)
+}
+
+fn resolve_last_host_port(
+    parsed_host: &str,
+    parsed_port: u16,
+    hw_serial: &str,
+    previous: Option<&PairedDevice>,
+) -> (String, u16) {
+    if !parsed_host.is_empty() && parsed_port > 0 {
+        return (parsed_host.to_string(), parsed_port);
+    }
+    if let Some(prev) = previous.filter(|p| p.serial_id == hw_serial) {
+        return (prev.last_host.clone(), prev.last_port);
+    }
+    (String::new(), 0)
+}
+
+fn extract_adb_prefix(instance_name: &str) -> Option<String> {
+    if let Some(rest) = instance_name.strip_prefix("adb-") {
+        if let Some((id, _)) = rest.split_once('-') {
+            return Some(format!("adb-{id}"));
+        }
+    }
+    Some(instance_name.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_last_host_port_for_mdns_serial() {
+        let prev = PairedDevice {
+            name: "Pixel 10".to_string(),
+            serial_id: "58111FDCR0039T".to_string(),
+            last_host: "192.168.1.8".to_string(),
+            last_port: 41079,
+            mdns_instance_prefix: Some("adb-58111FDCR0039T".to_string()),
+            android_version: "17".to_string(),
+        };
+
+        assert_eq!(
+            resolve_last_host_port("", 0, "58111FDCR0039T", Some(&prev)),
+            ("192.168.1.8".to_string(), 41079)
+        );
+        assert_eq!(
+            resolve_last_host_port("192.168.1.9", 45555, "58111FDCR0039T", Some(&prev)),
+            ("192.168.1.9".to_string(), 45555)
+        );
+        assert_eq!(
+            resolve_last_host_port("", 0, "DIFFERENT_SERIAL", Some(&prev)),
+            (String::new(), 0)
+        );
+    }
+}

@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pixel Mirror</title>
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="titlebar" data-tauri-drag-region>
+        <div class="titlebar-left" data-tauri-drag-region>
+          <span id="status-dot" class="status-dot status-disconnected"></span>
+          <span id="device-title" class="device-title" data-tauri-drag-region>Pixel Mirror</span>
+          <span id="stream-metrics" class="stream-metrics" hidden></span>
+        </div>
+        <div class="titlebar-actions">
+          <button id="btn-minimize" class="win-btn" title="Minimize" aria-label="Minimize">
+            <svg viewBox="0 0 16 16" width="12" height="12"><path d="M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
+          <button id="btn-close" class="win-btn win-btn-close" title="Close" aria-label="Close">
+            <svg viewBox="0 0 16 16" width="12" height="12"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="stage">
+        <div id="phone-bezel" class="phone-bezel portrait">
+          <div class="screen-viewport">
+            <canvas id="mirror-canvas" tabindex="0"></canvas>
+
+            <div id="overlay-panel" class="overlay-panel">
+              <div class="overlay-card">
+                <div class="brand-badge">
+                  <span class="brand-pill"></span>
+                  <span>Wireless Debugging</span>
+                </div>
+                <h1 id="overlay-heading">Connect your Pixel 10</h1>
+                <p id="overlay-subtitle" class="overlay-subtitle">
+                  Enable Wireless Debugging in the Pixel Mirror Companion app, then pair once or connect automatically over Wi-Fi.
+                </p>
+
+                <div id="error-banner" class="error-banner" hidden></div>
+
+                <div class="action-row">
+                  <button id="btn-scan" class="btn btn-secondary">Scan Wi-Fi</button>
+                  <button id="btn-auto-connect" class="btn btn-primary">Auto-Connect</button>
+                </div>
+
+                <section id="connect-section" class="discovery-section" hidden>
+                  <div class="section-label">Discovered Devices</div>
+                  <div id="connect-list" class="device-list"></div>
+                </section>
+
+                <section id="pairing-section" class="discovery-section" hidden>
+                  <div class="section-label">Ready to Pair</div>
+                  <div id="pairing-list" class="device-list"></div>
+                </section>
+
+                <details id="manual-pair-details" class="manual-details">
+                  <summary>Pair with 6-digit code / manual IP</summary>
+                  <form id="manual-pair-form" class="manual-form">
+                    <div class="input-grid">
+                      <input id="pair-host" type="text" placeholder="192.168.1.42" required />
+                      <input id="pair-port" type="number" min="1" max="65535" placeholder="Port" required />
+                    </div>
+                    <div class="input-row">
+                      <input id="pair-code" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code" required />
+                      <button type="submit" class="btn btn-primary">Pair &amp; Connect</button>
+                    </div>
+                  </form>
+                  <form id="manual-connect-form" class="manual-form">
+                    <div class="input-row">
+                      <input id="connect-serial" type="text" placeholder="IP:port (e.g. 192.168.1.42:41923)" />
+                      <button type="submit" class="btn btn-secondary">Direct Connect</button>
+                    </div>
+                  </form>
+                </details>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <footer class="toolbar-wrap">
+        <div class="toolbar" role="toolbar" aria-label="Pixel controls">
+          <button id="tb-back" class="tb-btn" title="Back (Esc)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <button id="tb-home" class="tb-btn" title="Home">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/></svg>
+          </button>
+          <button id="tb-recents" class="tb-btn" title="Recents">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          </button>
+
+          <span class="tb-sep"></span>
+
+          <button id="tb-screen" class="tb-btn" title="Toggle Pixel Screen On/Off">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>
+          </button>
+          <button id="tb-audio" class="tb-btn" title="Toggle Pixel Audio">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+          </button>
+          <button id="tb-clipboard" class="tb-btn" title="Toggle Clipboard Sync (Phone Link safe)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="4" width="10" height="14" rx="2"/><path d="M6 8H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-1"/></svg>
+          </button>
+
+          <span class="tb-sep"></span>
+
+          <select id="tb-preset" class="tb-select" title="Stream Quality Preset">
+            <option value="native">Native Full</option>
+            <option value="sharp">Sharp 1440p</option>
+            <option value="balanced" selected>Balanced 1080p</option>
+            <option value="low-bandwidth">Low 720p</option>
+          </select>
+
+          <button id="tb-fullscreen" class="tb-btn" title="Toggle Fullscreen">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+          </button>
+          <button id="tb-unpair" class="tb-btn tb-danger" title="Unpair Device">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+          </button>
+        </div>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

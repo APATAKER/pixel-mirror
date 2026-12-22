@@ -28,17 +28,48 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Assemble Android Companion APK
+      - name: Prepare release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storetype JKS \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias pixelmirror \
+              -storepass pixelmirror \
+              -keypass pixelmirror \
+              -dname "CN=Pixel Mirror, OU=Companion, O=PixelMirror, L=Local, S=Local, C=US"
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=pixelmirror" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=pixelmirror" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=pixelmirror" >> "$GITHUB_ENV"
+          fi
+
+      - name: Assemble signed Release APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest lintDebug assembleDebug --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/pixel-mirror-companion.apk
+          ./gradlew testDebugUnitTest lintDebug assembleRelease --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/pixel-mirror-companion-release.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: release-android-apk
-          path: android/app/build/outputs/apk/debug/pixel-mirror-companion.apk
+          path: android/app/build/outputs/apk/release/pixel-mirror-companion-release.apk
 
   build-desktop:
     name: Build Windows Installer
@@ -83,12 +114,16 @@ jobs:
           npm run build
 
       - if: steps.check.outputs.ready == 'true'
-        name: Build Tauri installer & AI tools
+        name: Build Tauri CLI & AI tools
         working-directory: desktop
         run: |
           cargo install tauri-cli --version "^2" --locked
-          cargo build --release --workspace
-          cargo tauri build --manifest-path src-tauri/Cargo.toml
+          cargo build --release -p pixel-mirror-cli -p pixel-mirror-mcp
+
+      - if: steps.check.outputs.ready == 'true'
+        name: Build Windows installers
+        working-directory: desktop/src-tauri
+        run: cargo tauri build
 
       - if: steps.check.outputs.ready == 'true'
         uses: actions/upload-artifact@v4

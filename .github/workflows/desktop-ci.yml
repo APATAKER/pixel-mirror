@@ -83,6 +83,11 @@ jobs:
           npm ci
           npm run build
 
+      - name: Build CLI and MCP release binaries
+        if: hashFiles('desktop/Cargo.toml') != ''
+        working-directory: desktop
+        run: cargo build --release -p pixel-mirror-cli -p pixel-mirror-mcp
+
       - name: Install Tauri CLI
         if: hashFiles('desktop/src-tauri/tauri.conf.json') != ''
         run: cargo install tauri-cli --version "^2" --locked

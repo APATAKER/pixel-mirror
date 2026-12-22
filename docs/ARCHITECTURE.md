@@ -13,9 +13,9 @@
 
 ```mermaid
 flowchart LR
-    subgraph Pixel["Google Pixel 10 (Android 14–16)"]
+    subgraph Pixel["Google Pixel 10 (Android 14–17)"]
         ADBD["Android Wireless Debugging\n(adbd over TLS + mDNS)"]
-        SCRCPY["scrcpy-server v3.x\n(pushed ephemerally, shell privilege)"]
+        SCRCPY["scrcpy-server v5.1\n(pushed ephemerally, shell privilege)"]
         COMP["Pixel Mirror Companion APK\n(Minimal Status & 1-Tap Settings UI)"]
     end
 
@@ -54,13 +54,13 @@ Android resets the Wireless Debugging toggle to OFF after a device reboot for se
 
 ---
 
-## 4. Streaming & Input Engine (`scrcpy-server` v3.x)
+## 4. Streaming & Input Engine (`scrcpy-server` v5.1)
 
-Rather than fighting Android's sandboxed `MediaProjection` consent dialogs and `AccessibilityService` typing limitations, the Windows app bundles official Google `adb` (`platform-tools`) and `scrcpy-server` (Apache 2.0):
+Rather than fighting Android's sandboxed `MediaProjection` consent dialogs and `AccessibilityService` typing limitations, the Windows app bundles official Google `adb` (`platform-tools`) and `scrcpy-server` v5.1 (Apache 2.0):
 
 | Feature | Default Behavior | Notes |
 | --- | --- | --- |
-| **Video Codec & Quality** | H.264, `1080p` max-size, `60 fps`, `8 Mbps` | Presets in Settings: **Sharp** (`1440p@60`, `16 Mbps`), **Balanced** (`1080p@60`, `8 Mbps`), **Low-Bandwidth** (`720p@60`, `4 Mbps`). |
+| **Video Codec & Quality** | H.264, `1080p` max-size, `60 fps`, `8 Mbps` | Presets in Settings: **Native** (`max_size: 0` full native `1080×2424@60`, `24 Mbps`), **Sharp** (`1440p@60`, `16 Mbps`), **Balanced** (`1080p@60`, `8 Mbps`), **Low-Bandwidth** (`720p@60`, `4 Mbps`). |
 | **Browser/WebView Decoding** | WebCodecs (`VideoDecoder`) | Tauri's `tauri://localhost` is a Secure Context on WebView2, enabling hardware-accelerated H.264 with minimal latency. |
 | **Orientation** | Dynamic auto-rotation | `scrcpy-server` emits resolution/orientation change frames whenever the active Pixel app rotates; the Tauri window resizes smoothly between portrait and landscape bezels. |
 | **Pixel Physical Screen** | **ON by default** | Floating toolbar includes a **Screen On/Off** button (`SET_DISPLAY_POWER_MODE`) to turn off the physical display on demand without locking the Pixel. |
@@ -75,7 +75,7 @@ Rather than fighting Android's sandboxed `MediaProjection` consent dialogs and `
 Microsoft Phone Link operates via Bluetooth (HFP/PBAP/MAP) + Link to Windows (`com.microsoft.appmanager`) and does **not** interfere with Android Wireless Debugging or `scrcpy-server`. To keep both working smoothly side-by-side:
 - **Calls / Bluetooth Audio:** Keep Pixel Mirror audio muted (or automatically pause audio forwarding when desired) while taking calls via Phone Link.
 - **Clipboard:** Pixel Mirror disables automatic clipboard sync by default; users can enable it in Settings if they disable Phone Link's clipboard sync.
-- **Android 16 (API 36) / Pixel 10:** Targets `compileSdk = 36`, `targetSdk = 36`, `minSdk = 34`, and uses `scrcpy-server` v3.x for full Android 15/16 compatibility.
+- **Android 16/17 (API 36+) / Pixel 10:** Targets `compileSdk = 36`, `targetSdk = 36`, `minSdk = 34`, and uses `scrcpy-server` v5.1 for full Android 14–17 compatibility.
 
 ---
 

@@ -49,6 +49,7 @@ Bound exclusively to loopback (`127.0.0.1`) while the Pixel Mirror desktop app i
 | Method | Endpoint | Response |
 | --- | --- | --- |
 | `GET` | `/v1/screenshot` | `image/png` binary screenshot (captured from latest decoded frame or `adb exec-out screencap -p`). |
+| `GET` | `/v1/app/screenshot` | `image/png` binary screenshot of the Windows Pixel Mirror desktop window itself (for UI/rendering debugging). |
 | `GET` | `/v1/ui-tree` | JSON representation of the live Android accessibility hierarchy (`uiautomator dump`), including `text`, `content_desc`, `resource_id`, `class`, `bounds`, `clickable`, `scrollable`, `focused`. |
 
 ### Remote Control & Input
@@ -66,7 +67,7 @@ Coordinates accept either normalized floats (`"normalized": true`, `0.0`–`1.0`
 | `POST` | `/v1/input/key` | `{"key": "back"}` (`back`, `home`, `recents`, `enter`, `backspace`, `power`, `volume_up`, `volume_down`) |
 | `POST` | `/v1/app/launch` | `{"package_name": "com.android.chrome"}` |
 | `POST` | `/v1/display/power` | `{"on": false}` |
-| `POST` | `/v1/settings` | `{"preset": "balanced", "audio_enabled": true, "clipboard_sync": false}` |
+| `POST` | `/v1/settings` | `{"preset": "native" \| "sharp" \| "balanced" \| "low-bandwidth", "audio_enabled": true, "clipboard_sync": false}` (`native` = `max_size: 0`, `24 Mbps` for full `1080×2424@60`) |
 
 ---
 
@@ -79,6 +80,7 @@ The MCP server (`stdio` transport, launching or talking to the local REST API on
 | `pixel_status` | `{}` | Get current Pixel Mirror connection status, resolution, and settings. |
 | `pixel_connect` | `{ "serial"?: string }` | Auto-discover and connect to the paired Pixel 10 (launches desktop app if configured). |
 | `pixel_screenshot` | `{}` | Capture and return the current Pixel screen as base64 PNG image content. |
+| `pixel_app_screenshot` | `{}` | Capture and return a PNG screenshot of the Pixel Mirror Windows desktop application window itself. |
 | `pixel_ui_tree` | `{ "include_invisible"?: boolean }` | Return structured UI element hierarchy with clickable bounds and labels. |
 | `pixel_tap` | `{ "x": number, "y": number, "normalized"?: boolean }` | Tap a coordinate on the Pixel screen. |
 | `pixel_long_press` | `{ "x": number, "y": number, "duration_ms"?: number, "normalized"?: boolean }` | Long-press at a coordinate. |
@@ -99,6 +101,7 @@ Thin Rust binary forwarding subcommands to `http://127.0.0.1:47821/v1` (with `--
 pixel-mirror-cli status
 pixel-mirror-cli connect --launch
 pixel-mirror-cli screenshot -o screen.png
+pixel-mirror-cli app-screenshot -o app.png
 pixel-mirror-cli ui-tree
 pixel-mirror-cli tap 0.5 0.5
 pixel-mirror-cli swipe 0.5 0.8 0.5 0.2 --duration 250

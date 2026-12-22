@@ -4,7 +4,7 @@
     into desktop/src-tauri/ for self-contained Windows packaging.
 #>
 param(
-    [string]$ScrcpyVersion = "v3.1"
+    [string]$ScrcpyVersion = "v5.1"
 )
 
 $ErrorActionPreference = "Stop"
@@ -38,13 +38,21 @@ if (-not (Test-Path $AdbTarget)) {
 
 # 2. Official scrcpy-server (Apache 2.0)
 $ScrcpyTarget = Join-Path $ResDir "scrcpy-server"
-if (-not (Test-Path $ScrcpyTarget)) {
+$ScrcpyVersionFile = Join-Path $ResDir "scrcpy-server.version"
+$CleanVersion = $ScrcpyVersion.TrimStart("v")
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$ExistingVersion = ""
+if (Test-Path $ScrcpyVersionFile) {
+    $ExistingVersion = (Get-Content -Path $ScrcpyVersionFile -Raw).Trim([char]0xFEFF).Trim().TrimStart("v")
+}
+if ((-not (Test-Path $ScrcpyTarget)) -or ($ExistingVersion -ne $CleanVersion)) {
     $ScrcpyUrl = "https://github.com/Genymobile/scrcpy/releases/download/$ScrcpyVersion/scrcpy-server-$ScrcpyVersion"
     Write-Host "Downloading scrcpy-server $ScrcpyVersion from $ScrcpyUrl..."
     Invoke-WebRequest -Uri $ScrcpyUrl -OutFile $ScrcpyTarget
-    Write-Host "Installed scrcpy-server to $ScrcpyTarget"
+    [System.IO.File]::WriteAllText($ScrcpyVersionFile, $CleanVersion, $Utf8NoBom)
+    Write-Host "Installed scrcpy-server $CleanVersion to $ScrcpyTarget"
 } else {
-    Write-Host "scrcpy-server already present at $ScrcpyTarget"
+    Write-Host "scrcpy-server $CleanVersion already present at $ScrcpyTarget"
 }
 
 Write-Host "All sidecars are ready."
