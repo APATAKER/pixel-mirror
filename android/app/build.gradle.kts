@@ -13,8 +13,8 @@ android {
         // Android 14+ (Pixel 10 ships with Android 16; compatible with Android 14/15/16)
         minSdk = 34
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.1.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
