@@ -1,0 +1,32 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+.idea/
+*.iml
+.vscode/
+*.swp
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.keystore
+*.jks
+
+# Rust / Tauri / Node (desktop/)
+desktop/target/
+desktop/src-tauri/target/
+desktop/node_modules/
+desktop/dist/
+desktop/ui/node_modules/
+desktop/ui/dist/
+# Bundled sidecars downloaded by script / CI
+desktop/src-tauri/binaries/adb*
+desktop/src-tauri/binaries/AdbWin*.dll
+desktop/src-tauri/resources/scrcpy-server*

@@ -1,0 +1,105 @@
+name: Desktop CI (Windows)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop-ci.yml"
+  pull_request:
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop-ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-scaffold:
+    name: Check desktop workspace
+    runs-on: windows-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        shell: pwsh
+        run: |
+          if (Test-Path "desktop/Cargo.toml") {
+            "ready=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            Write-Host "desktop/Cargo.toml not created yet (pending MSI desktop build). Skipping build."
+            "ready=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+  build-and-test:
+    name: Rust Lint, Tests & Windows Installer
+    needs: check-scaffold
+    if: needs.check-scaffold.outputs.ready == 'true'
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Fetch bundled sidecars (Google adb + scrcpy-server)
+        shell: pwsh
+        working-directory: desktop
+        run: ./scripts/fetch-sidecars.ps1
+
+      - name: Rust format check
+        working-directory: desktop
+        run: cargo fmt --all -- --check
+
+      - name: Rust clippy lint
+        working-directory: desktop
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust unit tests
+        working-directory: desktop
+        run: cargo test --workspace
+
+      - name: Build UI & typecheck
+        if: hashFiles('desktop/ui/package.json') != ''
+        working-directory: desktop/ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Tauri CLI
+        if: hashFiles('desktop/src-tauri/tauri.conf.json') != ''
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build self-contained Windows installer
+        if: hashFiles('desktop/src-tauri/tauri.conf.json') != ''
+        working-directory: desktop/src-tauri
+        run: cargo tauri build
+
+      - name: Upload Windows installer artifacts
+        if: hashFiles('desktop/src-tauri/tauri.conf.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixel-mirror-windows-installer
+          path: |
+            desktop/target/release/bundle/nsis/*.exe
+            desktop/target/release/bundle/msi/*.msi
+            desktop/target/release/pixel-mirror-cli.exe
+            desktop/target/release/pixel-mirror-mcp.exe
+          if-no-files-found: warn
