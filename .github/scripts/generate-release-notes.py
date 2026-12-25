@@ -18,6 +18,7 @@ SECTION_ORDER = [
 ]
 
 LINK_DEF_RE = re.compile(r"^\[[^\]]+\]:\s+https?://")
+BOLD_BULLET_HEADING_RE = re.compile(r"^[-*]\s+\*\*(.+?):?\*\*:?(?:\s+.*)?$")
 CONVENTIONAL_PREFIX_RE = re.compile(
     r"^(?:feat|fix|docs|ci|build|chore|refactor|perf|style|test|revert)(?:\([^)]+\))?!?:\s*",
     re.IGNORECASE,
@@ -61,6 +62,48 @@ def extract_changelog_section(changelog_path: Path, tag: str) -> str | None:
 
     body = "\n".join(body_lines).strip()
     return body or None
+
+
+def condense_release_notes(notes: str) -> str:
+    sections: list[tuple[str | None, list[str]]] = []
+    current_heading: str | None = None
+    current_bullets: list[str] = []
+
+    def flush() -> None:
+        if current_bullets:
+            sections.append((current_heading, current_bullets.copy()))
+
+    for raw_line in notes.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("### ") or line.startswith("#### "):
+            flush()
+            current_heading = line
+            current_bullets = []
+            continue
+
+        bold_match = BOLD_BULLET_HEADING_RE.match(line)
+        if bold_match:
+            heading = bold_match.group(1).rstrip(":").strip()
+            if heading:
+                current_bullets.append(f"- {heading}")
+            continue
+
+        if line.startswith("- ") or line.startswith("* "):
+            text = line[2:].strip()
+            if text:
+                current_bullets.append(f"- {text}")
+
+    flush()
+
+    parts: list[str] = []
+    for heading, bullets in sections:
+        if heading:
+            parts.append(heading + "\n" + "\n".join(bullets))
+        else:
+            parts.append("\n".join(bullets))
+    return "\n\n".join(parts)
 
 
 def find_previous_tag(tag: str) -> str | None:
@@ -149,6 +192,8 @@ def main() -> int:
     prev_tag = find_previous_tag(tag)
 
     notes = extract_changelog_section(changelog_path, tag)
+    if notes:
+        notes = condense_release_notes(notes)
     if not notes:
         notes = build_commit_fallback(tag, prev_tag)
 
