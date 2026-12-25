@@ -30,18 +30,18 @@ enum PowerState {
 enum Commands {
     /// Get current Pixel Mirror connection status and settings
     Status,
-    /// Discover Pixel Wireless Debugging devices via mDNS
+    /// Discover Android Wireless Debugging devices via mDNS
     Discover {
         #[arg(long, default_value_t = 1000)]
         wait_ms: u64,
     },
-    /// Pair with a Pixel over Wireless Debugging
+    /// Pair with an Android device over Wireless Debugging
     Pair {
         host: String,
         port: u16,
         code: String,
     },
-    /// Connect to a paired Pixel or specific ADB serial
+    /// Connect to a paired Android device or specific ADB serial
     Connect {
         #[arg(long)]
         serial: Option<String>,
@@ -50,9 +50,12 @@ enum Commands {
     },
     /// Disconnect active mirroring session
     Disconnect,
-    /// Unpair saved device metadata
-    Unpair,
-    /// Capture live PNG screenshot of the connected Pixel
+    /// Forget a saved device (or all saved devices when disconnected)
+    Unpair {
+        #[arg(long)]
+        serial_id: Option<String>,
+    },
+    /// Capture live PNG screenshot of the connected Android device
     Screenshot {
         #[arg(short = 'o', long = "output", default_value = "screen.png")]
         output: PathBuf,
@@ -126,7 +129,7 @@ enum Commands {
     Key { key: String },
     /// Launch Android app by package name
     Launch { package_name: String },
-    /// Turn physical Pixel screen on or off
+    /// Turn physical Android device screen on or off
     Screen { state: PowerState },
     /// Update streaming settings
     Settings {
@@ -188,8 +191,13 @@ async fn main() -> anyhow::Result<()> {
                 post_json(&client, &format!("{base}/v1/devices/disconnect"), json!({})).await?;
             print_json(&val)?;
         }
-        Commands::Unpair => {
-            let val = post_json(&client, &format!("{base}/v1/devices/unpair"), json!({})).await?;
+        Commands::Unpair { serial_id } => {
+            let body = if let Some(id) = serial_id {
+                json!({ "serial_id": id })
+            } else {
+                json!({})
+            };
+            let val = post_json(&client, &format!("{base}/v1/devices/unpair"), body).await?;
             print_json(&val)?;
         }
         Commands::Screenshot { output } => {
@@ -484,5 +492,17 @@ mod tests {
         let c4 =
             Cli::try_parse_from(["pixel-mirror-cli", "app-screenshot", "-o", "debug.png"]).unwrap();
         assert!(matches!(c4.command, Commands::AppScreenshot { .. }));
+
+        let c5 = Cli::try_parse_from(["pixel-mirror-cli", "unpair"]).unwrap();
+        assert!(matches!(c5.command, Commands::Unpair { serial_id: None }));
+
+        let c6 = Cli::try_parse_from(["pixel-mirror-cli", "unpair", "--serial-id", "R5CX123456"])
+            .unwrap();
+        assert!(matches!(
+            c6.command,
+            Commands::Unpair {
+                serial_id: Some(ref id)
+            } if id == "R5CX123456"
+        ));
     }
 }

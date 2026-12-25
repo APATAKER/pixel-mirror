@@ -65,6 +65,10 @@ impl QualityPreset {
 pub struct DeviceInfo {
     pub name: String,
     pub serial: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manufacturer: Option<String>,
     pub android_version: String,
     pub width: u32,
     pub height: u32,
@@ -105,6 +109,8 @@ pub struct PairedDevice {
     pub last_port: u16,
     pub mdns_instance_prefix: Option<String>,
     pub android_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manufacturer: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +119,8 @@ pub struct StatusResponse {
     pub device: Option<DeviceInfo>,
     pub stream: StreamSettings,
     pub paired_device: Option<PairedDevice>,
+    #[serde(default)]
+    pub paired_devices: Vec<PairedDevice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
 }
@@ -159,6 +167,11 @@ pub struct PairRequest {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ConnectRequest {
     pub serial: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UnpairRequest {
+    pub serial_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

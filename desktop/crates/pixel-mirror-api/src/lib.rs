@@ -19,7 +19,7 @@ use tracing::{info, warn};
 use pixel_mirror_core::{
     ConnectRequest, CoreController, DisplayPowerRequest, KeyRequest, LaunchAppRequest,
     LongPressRequest, PairRequest, PinchRequest, ScrollRequest, SettingsUpdateRequest,
-    SwipeRequest, TapRequest, TextRequest,
+    SwipeRequest, TapRequest, TextRequest, UnpairRequest,
 };
 
 pub const DEFAULT_API_PORT: u16 = 47821;
@@ -281,8 +281,12 @@ async fn disconnect_device(State(state): State<ApiState>) -> Response {
     }
 }
 
-async fn unpair_device(State(state): State<ApiState>) -> Response {
-    match state.controller.unpair().await {
+async fn unpair_device(State(state): State<ApiState>, body: Bytes) -> Response {
+    let req: UnpairRequest = match parse_optional_json(&body) {
+        Ok(r) => r,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    match state.controller.unpair(req.serial_id).await {
         Ok(st) => Json(st).into_response(),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }

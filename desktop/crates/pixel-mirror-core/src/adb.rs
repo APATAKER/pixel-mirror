@@ -163,6 +163,21 @@ impl AdbManager {
         Ok(out.trim().to_string())
     }
 
+    pub async fn get_setting(
+        &self,
+        serial: &str,
+        namespace: &str,
+        key: &str,
+    ) -> anyhow::Result<String> {
+        let out = self
+            .run_adb(
+                &["-s", serial, "shell", "settings", "get", namespace, key],
+                Duration::from_secs(3),
+            )
+            .await?;
+        Ok(out.trim().to_string())
+    }
+
     pub async fn push(&self, serial: &str, local: &Path, remote: &str) -> anyhow::Result<()> {
         let local_str = local
             .to_str()
@@ -308,10 +323,22 @@ pub fn classify_connect_failure(addr: &str, adb_output: &str, tcp_open: bool) ->
 
     if tcp_open && !refused_or_timeout {
         return format!(
-            "Pairing required: Pixel at {addr} rejected this PC's certificate (forgotten or not yet paired). Tap \"Pair device with pairing code\" on your Pixel, then click Scan Wi-Fi to re-pair."
+            "Pairing required: Device at {addr} rejected this PC's certificate (forgotten or not yet paired). Tap \"Pair device with pairing code\" in Wireless Debugging on your Android device, then click Scan Wi-Fi to re-pair."
         );
     }
     format!("adb connect {addr} failed: {adb_output}")
+}
+
+pub fn parse_pair_guid(output: &str) -> Option<String> {
+    let start = output.find("[guid=")? + "[guid=".len();
+    let rest = &output[start..];
+    let end = rest.find(']')?;
+    let guid = rest[..end].trim();
+    if guid.is_empty() {
+        None
+    } else {
+        Some(guid.to_string())
+    }
 }
 
 pub fn validate_package_name(pkg: &str) -> anyhow::Result<()> {
@@ -581,5 +608,20 @@ studio-998877\t_adb-tls-pairing._tcp\t192.168.1.42:37123
             false,
         );
         assert!(refused.starts_with("adb connect 192.168.1.8:41079 failed:"));
+    }
+
+    #[test]
+    fn parses_guid_from_adb_pair_output() {
+        assert_eq!(
+            parse_pair_guid(
+                "Successfully paired to 192.168.1.55:37123 [guid=adb-R5CX123456A-XyZ9]"
+            ),
+            Some("adb-R5CX123456A-XyZ9".to_string())
+        );
+        assert_eq!(parse_pair_guid("Successfully paired [guid=   ]"), None);
+        assert_eq!(
+            parse_pair_guid("Failed: Wrong password or connection was dropped."),
+            None
+        );
     }
 }

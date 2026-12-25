@@ -28,15 +28,20 @@
           <div class="screen-viewport">
             <canvas id="mirror-canvas" tabindex="0"></canvas>
 
+            <div id="connected-warning" class="connected-warning" hidden>
+              <span id="connected-warning-text"></span>
+              <button id="btn-dismiss-warning" class="warn-close" title="Dismiss" aria-label="Dismiss">&times;</button>
+            </div>
+
             <div id="overlay-panel" class="overlay-panel">
               <div class="overlay-card">
                 <div class="brand-badge">
                   <span class="brand-pill"></span>
                   <span>Wireless Debugging</span>
                 </div>
-                <h1 id="overlay-heading">Connect your Pixel 10</h1>
+                <h1 id="overlay-heading">Connect an Android device</h1>
                 <p id="overlay-subtitle" class="overlay-subtitle">
-                  Enable Wireless Debugging in the Pixel Mirror Companion app, then pair once or connect automatically over Wi-Fi.
+                  Enable Wireless Debugging in Developer Options on your Android device (Android 11+), then pair once or connect automatically over Wi-Fi.
                 </p>
 
                 <div id="error-banner" class="error-banner" hidden></div>
@@ -45,6 +50,11 @@
                   <button id="btn-scan" class="btn btn-secondary">Scan Wi-Fi</button>
                   <button id="btn-auto-connect" class="btn btn-primary">Auto-Connect</button>
                 </div>
+
+                <section id="saved-section" class="discovery-section" hidden>
+                  <div class="section-label">Saved Devices</div>
+                  <div id="saved-list" class="device-list"></div>
+                </section>
 
                 <section id="connect-section" class="discovery-section" hidden>
                   <div class="section-label">Discovered Devices</div>
@@ -82,7 +92,7 @@
       </main>
 
       <footer class="toolbar-wrap">
-        <div class="toolbar" role="toolbar" aria-label="Pixel controls">
+        <div class="toolbar" role="toolbar" aria-label="Device controls">
           <button id="tb-back" class="tb-btn" title="Back (Esc)">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
           </button>
@@ -95,10 +105,10 @@
 
           <span class="tb-sep"></span>
 
-          <button id="tb-screen" class="tb-btn" title="Toggle Pixel Screen On/Off">
+          <button id="tb-screen" class="tb-btn" title="Toggle Device Screen On/Off">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>
           </button>
-          <button id="tb-audio" class="tb-btn" title="Toggle Pixel Audio">
+          <button id="tb-audio" class="tb-btn" title="Toggle Device Audio">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
           </button>
           <button id="tb-clipboard" class="tb-btn" title="Toggle Clipboard Sync (Phone Link safe)">
@@ -117,7 +127,10 @@
           <button id="tb-fullscreen" class="tb-btn" title="Toggle Fullscreen">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
           </button>
-          <button id="tb-unpair" class="tb-btn tb-danger" title="Unpair Device">
+          <button id="tb-disconnect" class="tb-btn" title="Disconnect &amp; Switch Device">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
+          </button>
+          <button id="tb-unpair" class="tb-btn tb-danger" title="Forget Current Device">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
           </button>
         </div>

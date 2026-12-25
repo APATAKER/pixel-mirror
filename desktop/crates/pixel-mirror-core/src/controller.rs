@@ -7,9 +7,10 @@ use anyhow::{anyhow, bail, Context};
 use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
 use tracing::{info, warn};
 
-use crate::adb::{format_host_port, AdbManager};
+use crate::adb::{format_host_port, parse_pair_guid, AdbManager};
 use crate::config::{
-    clear_paired_device_at, default_config_path, load_config_from, save_config_to, AppConfig,
+    clear_paired_device_at, default_config_path, load_config_from, remove_paired_device_at,
+    save_config_to, AppConfig,
 };
 use crate::mdns::MdnsWatcher;
 use crate::scrcpy::control::{
@@ -36,6 +37,8 @@ struct ControllerState {
     config: AppConfig,
     last_error: Option<String>,
     session: Option<ScrcpySession>,
+    active_session_id: u64,
+    last_paired_hint: Option<(String, Option<String>)>,
 }
 
 pub struct CoreController {
@@ -48,6 +51,7 @@ pub struct CoreController {
     session_op_lock: Mutex<()>,
     status_tx: broadcast::Sender<StatusResponse>,
     clipboard_seq: std::sync::atomic::AtomicU64,
+    next_session_id: std::sync::atomic::AtomicU64,
     app_screenshot_handler: std::sync::RwLock<Option<AppScreenshotFn>>,
 }
 
@@ -71,6 +75,8 @@ impl CoreController {
             config,
             last_error: None,
             session: None,
+            active_session_id: 0,
+            last_paired_hint: None,
         }));
 
         Ok(Arc::new(Self {
@@ -83,6 +89,7 @@ impl CoreController {
             session_op_lock: Mutex::new(()),
             status_tx,
             clipboard_seq: std::sync::atomic::AtomicU64::new(1),
+            next_session_id: std::sync::atomic::AtomicU64::new(1),
             app_screenshot_handler: std::sync::RwLock::new(None),
         }))
     }
@@ -129,15 +136,49 @@ impl CoreController {
     }
 
     pub async fn discover(&self, wait_ms: u64) -> DiscoveryResult {
-        self.mdns.discover(&self.adb, wait_ms).await
+        let mut res = self.mdns.discover(&self.adb, wait_ms).await;
+        let paired_devices = {
+            let guard = self.state.read().await;
+            guard.config.paired_devices.clone()
+        };
+        for svc in &mut res.connect_services {
+            if svc.device_name.is_none() {
+                if let Some(saved) = paired_devices.iter().find(|p| {
+                    p.mdns_instance_prefix
+                        .as_deref()
+                        .is_some_and(|pref| svc.instance_name.starts_with(pref))
+                        || (!p.last_host.is_empty() && p.last_host == svc.host)
+                }) {
+                    svc.device_name = Some(saved.name.clone());
+                } else {
+                    let ep = format_host_port(&svc.host, svc.port);
+                    if let Some(model) = res
+                        .adb_devices
+                        .iter()
+                        .find(|d| d.serial == ep)
+                        .and_then(|d| d.model.clone())
+                    {
+                        svc.device_name = Some(model);
+                    }
+                }
+            }
+        }
+        res
     }
 
     pub async fn pair(self: &Arc<Self>, req: PairRequest) -> anyhow::Result<String> {
         let msg = self.adb.pair(&req.host, req.port, &req.code).await?;
         info!("Paired with {}:{} -> {}", req.host, req.port, msg);
+        let prefix = parse_pair_guid(&msg)
+            .as_deref()
+            .and_then(extract_adb_prefix);
+        {
+            let mut guard = self.state.write().await;
+            guard.last_paired_hint = Some((req.host.trim().to_string(), prefix));
+        }
         // Allow Android's Wireless Debugging daemon a brief moment to settle after pairing
-        // and refresh mDNS so the subsequent auto-connect sees the connect service immediately.
-        let _ = self.mdns.discover(&self.adb, 600).await;
+        // without restarting the mDNS browser and missing unsolicited connect broadcasts.
+        let _ = self.mdns.discover_with_refresh(&self.adb, 350, false).await;
         Ok(msg)
     }
 
@@ -146,29 +187,32 @@ impl CoreController {
         serial_override: Option<String>,
     ) -> anyhow::Result<StatusResponse> {
         let _op = self.session_op_lock.lock().await;
-        self.connect_inner(serial_override).await
+        self.connect_inner(serial_override, false).await
     }
 
     pub async fn auto_connect_if_paired(self: &Arc<Self>) -> anyhow::Result<StatusResponse> {
-        let paired = {
+        let has_paired = {
             let guard = self.state.read().await;
-            guard.config.paired_device.clone()
+            !guard.config.paired_devices.is_empty() || guard.config.paired_device.is_some()
         };
-        let Some(_) = paired else {
+        if !has_paired {
             return Ok(self.status().await);
-        };
+        }
         self.connect(None).await
     }
 
     async fn connect_inner(
         self: &Arc<Self>,
         serial_override: Option<String>,
+        keep_tcp_transport: bool,
     ) -> anyhow::Result<StatusResponse> {
-        // Stop any existing session first
-        self.stop_session_locked().await;
+        // Stop any existing session first and disconnect its TCP transport when switching devices.
+        self.stop_session_locked(!keep_tcp_transport).await;
 
+        let my_session_id = self.next_session_id.fetch_add(1, Ordering::SeqCst);
         {
             let mut guard = self.state.write().await;
+            guard.active_session_id = my_session_id;
             guard.connection_state = ConnectionState::Connecting;
             guard.last_error = None;
         }
@@ -234,31 +278,47 @@ impl CoreController {
         };
 
         let serial = target.serial;
-        let model_prop = self
-            .adb
-            .get_prop(&serial, "ro.product.model")
-            .await
-            .unwrap_or_else(|_| "Pixel".to_string());
-        let android_version = self
-            .adb
-            .get_prop(&serial, "ro.build.version.release")
-            .await
-            .unwrap_or_else(|_| "16".to_string());
-        let hw_serial = self
-            .adb
-            .get_prop(&serial, "ro.serialno")
-            .await
-            .unwrap_or_else(|_| serial.clone());
+        let (
+            device_name_setting,
+            marketname_prop,
+            vendor_marketname_prop,
+            model_prop,
+            manufacturer_prop,
+            android_version_prop,
+            hw_serial_prop,
+        ) = tokio::join!(
+            self.adb.get_setting(&serial, "global", "device_name"),
+            self.adb.get_prop(&serial, "ro.product.marketname"),
+            self.adb.get_prop(&serial, "ro.product.vendor.marketname"),
+            self.adb.get_prop(&serial, "ro.product.model"),
+            self.adb.get_prop(&serial, "ro.product.manufacturer"),
+            self.adb.get_prop(&serial, "ro.build.version.release"),
+            self.adb.get_prop(&serial, "ro.serialno"),
+        );
+
+        let display_name = select_friendly_device_name(
+            device_name_setting.ok().as_deref(),
+            marketname_prop.ok().as_deref(),
+            vendor_marketname_prop.ok().as_deref(),
+            model_prop.ok().as_deref(),
+            session.device_name(),
+        );
+        let manufacturer = manufacturer_prop
+            .ok()
+            .and_then(|s| normalize_manufacturer(&s));
+        let android_version = android_version_prop
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Unknown".to_string());
+        let hw_serial = hw_serial_prop
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| serial.clone());
 
         let (width, height) = session.initial_dimensions();
         let orientation = Orientation::from_dimensions(width, height);
-        let display_name = if !model_prop.trim().is_empty() {
-            model_prop.trim().to_string()
-        } else if !session.device_name().is_empty() {
-            session.device_name().to_string()
-        } else {
-            "Pixel".to_string()
-        };
 
         let (parsed_host, parsed_port) = parse_host_port_from_serial(&serial);
         let mdns_prefix = target.instance_prefix.or_else(|| {
@@ -271,32 +331,38 @@ impl CoreController {
 
         {
             let mut guard = self.state.write().await;
-            let (host_str, port_num) = resolve_last_host_port(
-                &parsed_host,
-                parsed_port,
-                &hw_serial,
-                guard.config.paired_device.as_ref(),
-            );
+            let previous = guard
+                .config
+                .paired_devices
+                .iter()
+                .find(|p| p.serial_id == hw_serial);
+            let (host_str, port_num) =
+                resolve_last_host_port(&parsed_host, parsed_port, &hw_serial, previous);
             let paired = PairedDevice {
                 name: display_name.clone(),
-                serial_id: hw_serial,
+                serial_id: hw_serial.clone(),
                 last_host: host_str,
                 last_port: port_num,
                 mdns_instance_prefix: mdns_prefix,
                 android_version: android_version.clone(),
+                manufacturer: manufacturer.clone(),
             };
+            guard.active_session_id = my_session_id;
+            guard.last_paired_hint = None;
             guard.connection_state = ConnectionState::Connected;
             guard.last_error = None;
             guard.stream.physical_screen_on = true;
             guard.device = Some(DeviceInfo {
                 name: display_name,
                 serial: serial.clone(),
+                serial_id: Some(hw_serial),
+                manufacturer,
                 android_version,
                 width,
                 height,
                 orientation,
             });
-            guard.config.paired_device = Some(paired);
+            guard.config.upsert_paired_device(paired);
             guard.session = Some(session);
             if let Err(e) = save_config_to(&self.config_path, &guard.config) {
                 warn!("failed to persist config: {e}");
@@ -317,6 +383,9 @@ impl CoreController {
                         orientation,
                     } => {
                         let mut guard = ctrl.state.write().await;
+                        if guard.active_session_id != my_session_id {
+                            break;
+                        }
                         if let Some(dev) = guard.device.as_mut() {
                             dev.width = width;
                             dev.height = height;
@@ -325,8 +394,20 @@ impl CoreController {
                         drop(guard);
                         ctrl.emit_status().await;
                     }
+                    StatusEvent::Warning { message } => {
+                        let mut guard = ctrl.state.write().await;
+                        if guard.active_session_id != my_session_id {
+                            break;
+                        }
+                        guard.last_error = Some(message);
+                        drop(guard);
+                        ctrl.emit_status().await;
+                    }
                     StatusEvent::SessionEnded { reason } => {
                         let mut guard = ctrl.state.write().await;
+                        if guard.active_session_id != my_session_id {
+                            break;
+                        }
                         if guard.connection_state == ConnectionState::Connected {
                             guard.connection_state = ConnectionState::Disconnected;
                             guard.device = None;
@@ -352,65 +433,205 @@ impl CoreController {
         serial_override: Option<String>,
     ) -> anyhow::Result<ResolvedTarget> {
         if let Some(serial) = serial_override.filter(|s| !s.trim().is_empty()) {
-            let trimmed = serial.trim().to_string();
-            let devs = self.adb.devices().await.unwrap_or_default();
-            let already_online = devs
-                .iter()
-                .any(|d| d.serial == trimmed && d.state == "device");
-            if already_online || !trimmed.contains(':') {
-                return Ok(ResolvedTarget {
-                    serial: trimmed,
-                    instance_prefix: None,
-                });
-            }
-
-            let first_err = match self.adb.connect(&trimmed).await {
-                Ok(_) => {
-                    return Ok(ResolvedTarget {
-                        serial: trimmed,
-                        instance_prefix: None,
-                    });
+            match classify_serial_override(&serial) {
+                SerialOverrideKind::BareHost(host) => {
+                    let paired_prefix = {
+                        let guard = self.state.read().await;
+                        guard
+                            .last_paired_hint
+                            .as_ref()
+                            .filter(|(h, _)| h == &host)
+                            .and_then(|(_, p)| p.clone())
+                    };
+                    let mut last_err: Option<anyhow::Error> = None;
+                    for attempt in 0..10u8 {
+                        let allow_refresh = attempt == 4 || attempt == 7;
+                        let discovery = self
+                            .mdns
+                            .discover_with_refresh(&self.adb, 500, allow_refresh)
+                            .await;
+                        for svc in discovery.connect_services.iter().filter(|s| {
+                            s.host == host
+                                || paired_prefix
+                                    .as_deref()
+                                    .is_some_and(|pref| s.instance_name.starts_with(pref))
+                        }) {
+                            let ep = format_host_port(&svc.host, svc.port);
+                            match self.adb.connect(&ep).await {
+                                Ok(_) => {
+                                    return Ok(ResolvedTarget {
+                                        serial: ep,
+                                        instance_prefix: extract_adb_prefix(&svc.instance_name),
+                                    });
+                                }
+                                Err(e) => {
+                                    warn!("adb connect candidate {ep} failed: {e}");
+                                    if !e.to_string().contains("Pairing required") {
+                                        self.mdns.evict_endpoint(&svc.host, svc.port);
+                                    }
+                                    last_err = Some(e);
+                                }
+                            }
+                        }
+                        if let Some(dev) = discovery.adb_devices.iter().find(|d| {
+                            d.state == "device"
+                                && (serial_matches_host(&d.serial, &host)
+                                    || paired_prefix
+                                        .as_deref()
+                                        .is_some_and(|pref| d.serial.starts_with(pref)))
+                        }) {
+                            return Ok(ResolvedTarget {
+                                serial: dev.serial.clone(),
+                                instance_prefix: paired_prefix,
+                            });
+                        }
+                    }
+                    if let Some(err) = last_err {
+                        return Err(err);
+                    }
+                    bail!("Paired with {host}, but no Wireless Debugging connect broadcast arrived over mDNS. Toggle Wireless Debugging OFF and ON on your device, or enter the port shown under 'IP address & Port' in Direct Connect below.");
                 }
-                Err(e) => e,
-            };
-
-            // If Wireless Debugging rotated ports on the same host, evict stale port, probe fresh mDNS and retry.
-            let (host, old_port) = parse_host_port_from_serial(&trimmed);
-            if !host.is_empty()
-                && old_port > 0
-                && !first_err.to_string().contains("Pairing required")
-            {
-                self.mdns.evict_endpoint(&host, old_port);
-            }
-            if !host.is_empty() {
-                let discovery = self.mdns.discover(&self.adb, 500).await;
-                for svc in discovery.connect_services.iter().filter(|s| s.host == host) {
-                    let fresh_ep = format_host_port(&svc.host, svc.port);
-                    if fresh_ep != trimmed && self.adb.connect(&fresh_ep).await.is_ok() {
+                SerialOverrideKind::HostPort { raw, host, port } => {
+                    let devs = self.adb.devices().await.unwrap_or_default();
+                    let already_online =
+                        devs.iter().any(|d| d.serial == raw && d.state == "device");
+                    if already_online {
                         return Ok(ResolvedTarget {
-                            serial: fresh_ep,
-                            instance_prefix: extract_adb_prefix(&svc.instance_name),
+                            serial: raw,
+                            instance_prefix: None,
                         });
                     }
+
+                    let first_err = match self.adb.connect(&raw).await {
+                        Ok(_) => {
+                            return Ok(ResolvedTarget {
+                                serial: raw,
+                                instance_prefix: None,
+                            });
+                        }
+                        Err(e) => e,
+                    };
+
+                    // If Wireless Debugging rotated ports on the same host, evict stale port, probe fresh mDNS and retry.
+                    if !first_err.to_string().contains("Pairing required") {
+                        self.mdns.evict_endpoint(&host, port);
+                    }
+                    let discovery = self.mdns.discover(&self.adb, 500).await;
+                    for svc in discovery.connect_services.iter().filter(|s| s.host == host) {
+                        let fresh_ep = format_host_port(&svc.host, svc.port);
+                        if fresh_ep != raw && self.adb.connect(&fresh_ep).await.is_ok() {
+                            return Ok(ResolvedTarget {
+                                serial: fresh_ep,
+                                instance_prefix: extract_adb_prefix(&svc.instance_name),
+                            });
+                        }
+                    }
+                    if let Some(dev) = discovery
+                        .adb_devices
+                        .iter()
+                        .find(|d| d.state == "device" && serial_matches_host(&d.serial, &host))
+                    {
+                        return Ok(ResolvedTarget {
+                            serial: dev.serial.clone(),
+                            instance_prefix: None,
+                        });
+                    }
+
+                    return Err(first_err);
                 }
-                if let Some(dev) = discovery.adb_devices.iter().find(|d| {
-                    d.state == "device"
-                        && (d.serial.starts_with(&host)
-                            || d.serial.contains("_adb-tls-connect._tcp"))
-                }) {
+                SerialOverrideKind::SerialOrSaved(id) => {
+                    let devs = self.adb.devices().await.unwrap_or_default();
+                    if devs.iter().any(|d| d.serial == id && d.state == "device") {
+                        return Ok(ResolvedTarget {
+                            serial: id,
+                            instance_prefix: None,
+                        });
+                    }
+
+                    let saved_match = {
+                        let guard = self.state.read().await;
+                        guard
+                            .config
+                            .paired_devices
+                            .iter()
+                            .find(|p| {
+                                p.serial_id == id
+                                    || p.mdns_instance_prefix.as_deref() == Some(id.as_str())
+                            })
+                            .cloned()
+                    };
+
+                    if let Some(p) = saved_match {
+                        let discovery = self.mdns.discover(&self.adb, 900).await;
+                        let mut candidates: Vec<(String, bool, Option<String>)> = Vec::new();
+                        let mut push_candidate =
+                            |ep: String, needs_connect: bool, prefix: Option<String>| {
+                                if !candidates.iter().any(|(s, _, _)| s == &ep) {
+                                    candidates.push((ep, needs_connect, prefix));
+                                }
+                            };
+
+                        for svc in discovery.connect_services.iter().filter(|s| {
+                            p.mdns_instance_prefix
+                                .as_deref()
+                                .is_some_and(|pref| s.instance_name.starts_with(pref))
+                        }) {
+                            push_candidate(
+                                format_host_port(&svc.host, svc.port),
+                                true,
+                                extract_adb_prefix(&svc.instance_name),
+                            );
+                        }
+                        for svc in discovery
+                            .connect_services
+                            .iter()
+                            .filter(|s| !p.last_host.is_empty() && s.host == p.last_host)
+                        {
+                            push_candidate(
+                                format_host_port(&svc.host, svc.port),
+                                true,
+                                extract_adb_prefix(&svc.instance_name),
+                            );
+                        }
+                        for dev in discovery.adb_devices.iter().filter(|d| {
+                            d.state == "device"
+                                && (d.serial == p.serial_id
+                                    || serial_matches_host(&d.serial, &p.last_host)
+                                    || p.mdns_instance_prefix
+                                        .as_deref()
+                                        .is_some_and(|pref| d.serial.starts_with(pref)))
+                        }) {
+                            push_candidate(
+                                dev.serial.clone(),
+                                false,
+                                p.mdns_instance_prefix.clone(),
+                            );
+                        }
+                        if !p.last_host.is_empty() && p.last_port > 0 {
+                            push_candidate(
+                                format_host_port(&p.last_host, p.last_port),
+                                true,
+                                p.mdns_instance_prefix.clone(),
+                            );
+                        }
+
+                        if let Some(target) = self.try_connect_candidates(candidates).await? {
+                            return Ok(target);
+                        }
+                        bail!("Saved device '{}' is not reachable over Wireless Debugging. Ensure Wireless Debugging is ON and on the same Wi-Fi network.", p.name);
+                    }
+
                     return Ok(ResolvedTarget {
-                        serial: dev.serial.clone(),
+                        serial: id,
                         instance_prefix: None,
                     });
                 }
             }
-
-            return Err(first_err);
         }
 
-        let paired = {
+        let paired_devices = {
             let guard = self.state.read().await;
-            guard.config.paired_device.clone()
+            guard.config.paired_devices.clone()
         };
 
         let discovery = self.mdns.discover(&self.adb, 900).await;
@@ -421,12 +642,12 @@ impl CoreController {
             }
         };
 
-        if let Some(ref p) = paired {
+        for p in &paired_devices {
             for svc in discovery.connect_services.iter().filter(|s| {
                 p.mdns_instance_prefix
                     .as_deref()
                     .is_some_and(|pref| s.instance_name.starts_with(pref))
-                    || s.host == p.last_host
+                    || (!p.last_host.is_empty() && s.host == p.last_host)
             }) {
                 push_candidate(
                     format_host_port(&svc.host, svc.port),
@@ -438,7 +659,7 @@ impl CoreController {
             for dev in discovery.adb_devices.iter().filter(|d| {
                 d.state == "device"
                     && (d.serial == p.serial_id
-                        || (!p.last_host.is_empty() && d.serial.starts_with(&p.last_host))
+                        || serial_matches_host(&d.serial, &p.last_host)
                         || p.mdns_instance_prefix
                             .as_deref()
                             .is_some_and(|pref| d.serial.starts_with(pref)))
@@ -447,21 +668,19 @@ impl CoreController {
             }
         }
 
-        if discovery.connect_services.len() == 1 || paired.is_none() {
-            for svc in &discovery.connect_services {
-                push_candidate(
-                    format_host_port(&svc.host, svc.port),
-                    true,
-                    extract_adb_prefix(&svc.instance_name),
-                );
-            }
+        for svc in &discovery.connect_services {
+            push_candidate(
+                format_host_port(&svc.host, svc.port),
+                true,
+                extract_adb_prefix(&svc.instance_name),
+            );
         }
 
         for dev in discovery.adb_devices.iter().filter(|d| d.state == "device") {
             push_candidate(dev.serial.clone(), false, None);
         }
 
-        if let Some(ref p) = paired {
+        for p in &paired_devices {
             if !p.last_host.is_empty() && p.last_port > 0 {
                 push_candidate(
                     format_host_port(&p.last_host, p.last_port),
@@ -471,20 +690,31 @@ impl CoreController {
             }
         }
 
+        if let Some(target) = self.try_connect_candidates(candidates).await? {
+            return Ok(target);
+        }
+
+        bail!("No Android Wireless Debugging device found. Ensure Wireless Debugging is ON in Developer Options on your Android device (Android 11+) and connected to the same Wi-Fi network.")
+    }
+
+    async fn try_connect_candidates(
+        &self,
+        candidates: Vec<(String, bool, Option<String>)>,
+    ) -> anyhow::Result<Option<ResolvedTarget>> {
         let mut last_err: Option<anyhow::Error> = None;
         for (endpoint, needs_connect, prefix) in candidates {
             if !needs_connect {
-                return Ok(ResolvedTarget {
+                return Ok(Some(ResolvedTarget {
                     serial: endpoint,
                     instance_prefix: prefix,
-                });
+                }));
             }
             match self.adb.connect(&endpoint).await {
                 Ok(_) => {
-                    return Ok(ResolvedTarget {
+                    return Ok(Some(ResolvedTarget {
                         serial: endpoint,
                         instance_prefix: prefix,
-                    });
+                    }));
                 }
                 Err(e) => {
                     warn!("adb connect candidate {endpoint} failed: {e}");
@@ -496,17 +726,15 @@ impl CoreController {
                 }
             }
         }
-
         if let Some(err) = last_err {
             return Err(err);
         }
-
-        bail!("No Pixel Wireless Debugging device found. Ensure Wireless Debugging is ON in Pixel Settings or Pixel Mirror Companion.")
+        Ok(None)
     }
 
     pub async fn disconnect(self: &Arc<Self>) -> anyhow::Result<StatusResponse> {
         let _op = self.session_op_lock.lock().await;
-        self.stop_session_locked().await;
+        self.stop_session_locked(true).await;
         {
             let mut guard = self.state.write().await;
             guard.connection_state = ConnectionState::Disconnected;
@@ -518,47 +746,98 @@ impl CoreController {
         Ok(self.status().await)
     }
 
-    pub async fn unpair(self: &Arc<Self>) -> anyhow::Result<StatusResponse> {
+    pub async fn unpair(
+        self: &Arc<Self>,
+        serial_id: Option<String>,
+    ) -> anyhow::Result<StatusResponse> {
         let _op = self.session_op_lock.lock().await;
-        let last_serial = {
+        let requested = serial_id.and_then(|s| {
+            let trimmed = s.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        });
+
+        let (active_serial, active_serial_id, saved_endpoints) = {
             let guard = self.state.read().await;
-            guard.device.as_ref().map(|d| d.serial.clone()).or_else(|| {
-                guard
-                    .config
-                    .paired_device
-                    .as_ref()
-                    .filter(|p| !p.last_host.is_empty() && p.last_port > 0)
-                    .map(|p| format_host_port(&p.last_host, p.last_port))
-            })
+            let active_s = guard.device.as_ref().map(|d| d.serial.clone());
+            let active_id = guard.device.as_ref().and_then(|d| d.serial_id.clone());
+            let eps: Vec<String> = guard
+                .config
+                .paired_devices
+                .iter()
+                .filter(|p| !p.last_host.is_empty() && p.last_port > 0)
+                .map(|p| format_host_port(&p.last_host, p.last_port))
+                .collect();
+            (active_s, active_id, eps)
         };
-        self.stop_session_locked().await;
-        if let Some(s) = last_serial {
-            let _ = self.adb.disconnect(&s).await;
+
+        let effective_target =
+            requested.or_else(|| active_serial_id.clone().or_else(|| active_serial.clone()));
+
+        if let Some(target) = effective_target {
+            let disconnects_active = active_serial.as_deref() == Some(target.as_str())
+                || active_serial_id.as_deref() == Some(target.as_str());
+            if disconnects_active {
+                self.stop_session_locked(true).await;
+            }
+            let (cfg, removed) = remove_paired_device_at(&self.config_path, &target)?;
+            for dev in removed {
+                if !dev.last_host.is_empty() && dev.last_port > 0 {
+                    let ep = format_host_port(&dev.last_host, dev.last_port);
+                    let _ = self.adb.disconnect(&ep).await;
+                }
+            }
+            {
+                let mut guard = self.state.write().await;
+                if disconnects_active {
+                    guard.connection_state = ConnectionState::Disconnected;
+                    guard.device = None;
+                    guard.stream.physical_screen_on = true;
+                }
+                guard.last_error = None;
+                guard.config = cfg;
+            }
+        } else {
+            self.stop_session_locked(true).await;
+            for ep in saved_endpoints {
+                let _ = self.adb.disconnect(&ep).await;
+            }
+            let cfg = clear_paired_device_at(&self.config_path)?;
+            {
+                let mut guard = self.state.write().await;
+                guard.connection_state = ConnectionState::Disconnected;
+                guard.device = None;
+                guard.last_error = None;
+                guard.stream.physical_screen_on = true;
+                guard.config = cfg;
+            }
         }
-        let cfg = clear_paired_device_at(&self.config_path)?;
-        {
-            let mut guard = self.state.write().await;
-            guard.connection_state = ConnectionState::Disconnected;
-            guard.device = None;
-            guard.last_error = None;
-            guard.stream.physical_screen_on = true;
-            guard.config = cfg;
-        }
+
         self.emit_status().await;
         Ok(self.status().await)
     }
 
-    async fn stop_session_locked(&self) {
-        let (session_opt, restore_power) = {
+    async fn stop_session_locked(&self, disconnect_tcp_transport: bool) {
+        let (session_opt, restore_power, prev_serial) = {
             let mut guard = self.state.write().await;
+            guard.active_session_id = self.next_session_id.fetch_add(1, Ordering::SeqCst);
             let restore = !guard.stream.physical_screen_on;
+            let prev_serial = guard.device.as_ref().map(|d| d.serial.clone());
             guard.stream.physical_screen_on = true;
-            (guard.session.take(), restore)
+            (guard.session.take(), restore, prev_serial)
         };
         if let Some(session) = session_opt {
             session.stop(restore_power).await;
         }
         self.stream_hub.clear_cache();
+        if disconnect_tcp_transport {
+            if let Some(serial) = prev_serial.filter(|s| s.contains(':')) {
+                let _ = self.adb.disconnect(&serial).await;
+            }
+        }
     }
 
     pub async fn shutdown(self: &Arc<Self>) {
@@ -983,7 +1262,7 @@ impl CoreController {
 
         if needs_restart {
             if let Some(serial) = active_serial {
-                self.connect_inner(Some(serial)).await?;
+                self.connect_inner(Some(serial), true).await?;
                 return Ok(self.status().await);
             }
         }
@@ -1004,8 +1283,92 @@ fn snapshot_status(guard: &ControllerState) -> StatusResponse {
         device: guard.device.clone(),
         stream: guard.stream.clone(),
         paired_device: guard.config.paired_device.clone(),
+        paired_devices: guard.config.paired_devices.clone(),
         last_error: guard.last_error.clone(),
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SerialOverrideKind {
+    BareHost(String),
+    HostPort {
+        raw: String,
+        host: String,
+        port: u16,
+    },
+    SerialOrSaved(String),
+}
+
+fn classify_serial_override(raw: &str) -> SerialOverrideKind {
+    let trimmed = raw.trim();
+    let unbracketed = trimmed.trim_start_matches('[').trim_end_matches(']');
+    if unbracketed.parse::<std::net::IpAddr>().is_ok() {
+        return SerialOverrideKind::BareHost(unbracketed.to_string());
+    }
+    let (host, port) = parse_host_port_from_serial(trimmed);
+    if !host.is_empty() && port > 0 {
+        return SerialOverrideKind::HostPort {
+            raw: trimmed.to_string(),
+            host,
+            port,
+        };
+    }
+    SerialOverrideKind::SerialOrSaved(trimmed.to_string())
+}
+
+pub fn serial_matches_host(serial: &str, host: &str) -> bool {
+    !host.is_empty() && parse_host_port_from_serial(serial).0 == host
+}
+
+pub fn select_friendly_device_name(
+    device_name_setting: Option<&str>,
+    marketname: Option<&str>,
+    vendor_marketname: Option<&str>,
+    model: Option<&str>,
+    scrcpy_name: &str,
+) -> String {
+    fn clean(raw: Option<&str>) -> Option<String> {
+        let s = raw?.trim();
+        if s.is_empty()
+            || s.eq_ignore_ascii_case("null")
+            || s.contains('\n')
+            || s.contains('\r')
+            || s.contains("Exception")
+            || s.contains("Error:")
+            || s.contains("Failure")
+        {
+            return None;
+        }
+        Some(s.to_string())
+    }
+
+    clean(device_name_setting)
+        .or_else(|| clean(marketname))
+        .or_else(|| clean(vendor_marketname))
+        .or_else(|| clean(model))
+        .or_else(|| clean(Some(scrcpy_name)))
+        .unwrap_or_else(|| "Android Device".to_string())
+}
+
+pub fn normalize_manufacturer(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+        return None;
+    }
+    let normalized = match trimmed.to_ascii_lowercase().as_str() {
+        "samsung" => "Samsung",
+        "google" => "Google",
+        "xiaomi" => "Xiaomi",
+        "oneplus" => "OnePlus",
+        "motorola" => "Motorola",
+        "nothing" => "Nothing",
+        "sony" => "Sony",
+        "oppo" => "OPPO",
+        "realme" => "realme",
+        "vivo" => "vivo",
+        _ => return Some(trimmed.to_string()),
+    };
+    Some(normalized.to_string())
 }
 
 fn resolve_coords(x: f64, y: f64, normalized: bool, width: u16, height: u16) -> (i32, i32) {
@@ -1053,7 +1416,7 @@ fn resolve_last_host_port(
 
 fn extract_adb_prefix(instance_name: &str) -> Option<String> {
     if let Some(rest) = instance_name.strip_prefix("adb-") {
-        if let Some((id, _)) = rest.split_once('-') {
+        if let Some((id, _)) = rest.rsplit_once('-') {
             return Some(format!("adb-{id}"));
         }
     }
@@ -1073,6 +1436,7 @@ mod tests {
             last_port: 41079,
             mdns_instance_prefix: Some("adb-58111FDCR0039T".to_string()),
             android_version: "17".to_string(),
+            manufacturer: Some("Google".to_string()),
         };
 
         assert_eq!(
@@ -1086,6 +1450,105 @@ mod tests {
         assert_eq!(
             resolve_last_host_port("", 0, "DIFFERENT_SERIAL", Some(&prev)),
             (String::new(), 0)
+        );
+    }
+
+    #[test]
+    fn matches_exact_host_without_ipv4_prefix_collisions() {
+        assert!(serial_matches_host("192.168.1.10:41234", "192.168.1.10"));
+        assert!(!serial_matches_host("192.168.1.10:41234", "192.168.1.1"));
+        assert!(!serial_matches_host("R5CX123456A", "192.168.1.1"));
+        assert!(!serial_matches_host("192.168.1.10:41234", ""));
+    }
+
+    #[test]
+    fn extracts_adb_prefix_preserving_hyphens_in_serial() {
+        assert_eq!(
+            extract_adb_prefix("adb-R5CX-1234-aBc123"),
+            Some("adb-R5CX-1234".to_string())
+        );
+        assert_eq!(
+            extract_adb_prefix("adb-58111FDCR0039T-fbVHB1"),
+            Some("adb-58111FDCR0039T".to_string())
+        );
+    }
+
+    #[test]
+    fn classifies_serial_override_variants() {
+        assert_eq!(
+            classify_serial_override("192.168.1.55"),
+            SerialOverrideKind::BareHost("192.168.1.55".to_string())
+        );
+        assert_eq!(
+            classify_serial_override("fe80::1"),
+            SerialOverrideKind::BareHost("fe80::1".to_string())
+        );
+        assert_eq!(
+            classify_serial_override("192.168.1.55:39101"),
+            SerialOverrideKind::HostPort {
+                raw: "192.168.1.55:39101".to_string(),
+                host: "192.168.1.55".to_string(),
+                port: 39101
+            }
+        );
+        assert_eq!(
+            classify_serial_override("[2001:db8::1]:39101"),
+            SerialOverrideKind::HostPort {
+                raw: "[2001:db8::1]:39101".to_string(),
+                host: "2001:db8::1".to_string(),
+                port: 39101
+            }
+        );
+        assert_eq!(
+            classify_serial_override("R5CX123456A"),
+            SerialOverrideKind::SerialOrSaved("R5CX123456A".to_string())
+        );
+    }
+
+    #[test]
+    fn selects_friendly_android_device_name_and_normalizes_manufacturer() {
+        assert_eq!(
+            select_friendly_device_name(
+                Some("Galaxy S25 Ultra"),
+                None,
+                None,
+                Some("SM-S938B"),
+                "SM-S938B"
+            ),
+            "Galaxy S25 Ultra"
+        );
+        assert_eq!(
+            select_friendly_device_name(
+                Some("null"),
+                Some("Xiaomi 15"),
+                None,
+                Some("24129PN74G"),
+                "24129PN74G"
+            ),
+            "Xiaomi 15"
+        );
+        assert_eq!(
+            select_friendly_device_name(
+                Some("SecurityException: denied"),
+                Some("  "),
+                None,
+                Some("null"),
+                ""
+            ),
+            "Android Device"
+        );
+        assert_eq!(
+            normalize_manufacturer("samsung"),
+            Some("Samsung".to_string())
+        );
+        assert_eq!(
+            normalize_manufacturer("oneplus"),
+            Some("OnePlus".to_string())
+        );
+        assert_eq!(normalize_manufacturer("null"), None);
+        assert_eq!(
+            normalize_manufacturer("Fairphone"),
+            Some("Fairphone".to_string())
         );
     }
 }

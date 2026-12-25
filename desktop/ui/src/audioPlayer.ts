@@ -33,6 +33,13 @@ export class AudioPlayer {
     }
   }
 
+  public reset(): void {
+    this.nextPlayTime = 0;
+    if (this.ctx && this.ctx.state === "running") {
+      void this.ctx.suspend();
+    }
+  }
+
   public pushPcmPacket(payload: Uint8Array): void {
     if (!this.enabled || payload.byteLength < 4) return;
     this.ensureContext();

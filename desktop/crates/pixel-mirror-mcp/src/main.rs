@@ -359,7 +359,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pixel_connect",
-            "description": "Auto-discover and connect to the paired Pixel 10 (launches Pixel Mirror desktop app if configured/present).",
+            "description": "Auto-discover and connect to a paired Android device (launches Pixel Mirror desktop app if configured/present).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -370,7 +370,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pixel_screenshot",
-            "description": "Capture and return the current Pixel screen as base64 PNG image content.",
+            "description": "Capture and return the current Android device screen as base64 PNG image content.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -399,7 +399,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pixel_tap",
-            "description": "Tap a coordinate on the Pixel screen (normalized 0.0-1.0 by default, or pixel coordinates if normalized=false).",
+            "description": "Tap a coordinate on the device screen (normalized 0.0-1.0 by default, or pixel coordinates if normalized=false).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -413,7 +413,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pixel_long_press",
-            "description": "Long-press at a coordinate on the Pixel screen.",
+            "description": "Long-press at a coordinate on the device screen.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -428,7 +428,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pixel_swipe",
-            "description": "Swipe between two points on the Pixel screen.",
+            "description": "Swipe between two points on the device screen.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -461,7 +461,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pixel_type_text",
-            "description": "Type text into the currently focused field on the Pixel.",
+            "description": "Type text into the currently focused field on the Android device.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -501,7 +501,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pixel_set_screen_power",
-            "description": "Turn the Pixel physical display off or on while mirroring continues.",
+            "description": "Turn the Android device physical display off or on while mirroring continues.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

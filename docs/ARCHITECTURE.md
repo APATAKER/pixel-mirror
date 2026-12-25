@@ -45,7 +45,13 @@ flowchart LR
 
 ### Seamless Auto-Reconnect
 - On every subsequent launch, the Windows app browses `_adb-tls-connect._tcp.local.` via mDNS, matches the paired Pixel's device identity/fingerprint, and connects automatically — even when DHCP assigns a new IP or Android rotates the dynamic TLS port.
-- **Unpair / Revoke:** Clicking **Unpair** in the Windows app removes the saved device profile locally (and users can also revoke the Windows host key in Pixel's *Wireless debugging → Paired devices* at any time).
+### Multi-Device Profiles & Clean Cutoff
+- Saved devices are stored in most-recently-used order in `paired_devices` (with legacy `paired_device` kept synced to the newest entry for backwards compatibility).
+- Switching devices or clicking **Disconnect & Switch Device** fences off old session events with a monotonic `active_session_id`, stops `scrcpy-server`, clears stream/audio/decoder/pointer caches, and runs `adb disconnect <serial>` for Wi-Fi TCP transports. Same-device quality/audio reloads keep the existing TCP transport for faster restarts.
+- Friendly device names are resolved from `settings get global device_name` → `ro.product.marketname` → `ro.product.vendor.marketname` → `ro.product.model`, so Samsung Galaxy and other OEM phones show their marketing names.
+
+### Unpair / Revoke
+- Clicking **Forget (`×`)** on a saved device (or **Forget Current Device** in the toolbar) removes only that device profile locally; calling unpair while disconnected without a `serial_id` clears all saved devices. Users can also revoke the Windows host key in Android's *Wireless debugging → Paired devices* at any time.
 
 ### After a Pixel Reboot
 Android resets the Wireless Debugging toggle to OFF after a device reboot for security. The **Pixel Mirror Companion** app includes:
@@ -75,7 +81,8 @@ Rather than fighting Android's sandboxed `MediaProjection` consent dialogs and `
 Microsoft Phone Link operates via Bluetooth (HFP/PBAP/MAP) + Link to Windows (`com.microsoft.appmanager`) and does **not** interfere with Android Wireless Debugging or `scrcpy-server`. To keep both working smoothly side-by-side:
 - **Calls / Bluetooth Audio:** Keep Pixel Mirror audio muted (or automatically pause audio forwarding when desired) while taking calls via Phone Link.
 - **Clipboard:** Pixel Mirror disables automatic clipboard sync by default; users can enable it in Settings if they disable Phone Link's clipboard sync.
-- **Android 16/17 (API 36+) / Pixel 10:** Targets `compileSdk = 36`, `targetSdk = 36`, `minSdk = 34`, and uses `scrcpy-server` v5.1 for full Android 14–17 compatibility.
+- **Android 11+ multi-vendor desktop compatibility:** Works with Google Pixel, Samsung Galaxy (Android 16+), OnePlus, Xiaomi/HyperOS, tablets, and foldables over standard Android Wireless Debugging. Surfaces dismissible hints when OEM security toggles block `INJECT_EVENTS` (e.g., Xiaomi *USB debugging (Security settings)*, Oppo/OnePlus *Disable permission monitoring*, Samsung *Auto Blocker*).
+- **Android 16/17 (API 36+) / Companion APK:** The optional companion APK targets `compileSdk = 35`, `targetSdk = 35`, `minSdk = 34`, and the desktop app bundles `scrcpy-server` v5.1 for broad Android compatibility.
 
 ---
 

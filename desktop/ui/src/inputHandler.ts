@@ -43,6 +43,8 @@ export class InputHandler {
     if (height && height > 0) this.deviceHeight = height;
     if (!connected) {
       this.activePointerId = null;
+      this.lastMoveX = -1;
+      this.lastMoveY = -1;
     }
   }
 

@@ -23,6 +23,7 @@ export class VideoPlayer {
   private configuredCodec = "avc1.640029";
   private cachedConfig: Uint8Array | null = null;
   private receivedKeyframe = false;
+  private hardwareFallback = false;
 
   private frameCount = 0;
   private lastFpsTs = performance.now();
@@ -53,6 +54,10 @@ export class VideoPlayer {
   public clearCanvas(): void {
     this.receivedKeyframe = false;
     this.cachedConfig = null;
+    this.configuredCodec = "avc1.640029";
+    this.hardwareFallback = false;
+    this.frameCount = 0;
+    this.lastFpsTs = performance.now();
     if (this.decoder) {
       try {
         this.decoder.close();
@@ -226,14 +231,46 @@ export class VideoPlayer {
       },
       error: () => {
         this.receivedKeyframe = false;
+        if (!this.hardwareFallback) {
+          this.hardwareFallback = true;
+        }
       },
     });
 
-    this.decoder.configure({
-      codec,
-      optimizeForLatency: true,
-      hardwareAcceleration: "prefer-hardware",
-    });
+    const hwAccel = this.hardwareFallback ? "no-preference" : "prefer-hardware";
+    try {
+      this.decoder.configure({
+        codec,
+        optimizeForLatency: true,
+        hardwareAcceleration: hwAccel,
+      });
+    } catch {
+      if (!this.hardwareFallback) {
+        this.hardwareFallback = true;
+        try {
+          this.decoder.configure({
+            codec,
+            optimizeForLatency: true,
+            hardwareAcceleration: "no-preference",
+          });
+          return;
+        } catch {
+          // Fall through to generic baseline codec retry
+        }
+      }
+      if (codec !== "avc1.640029") {
+        this.configuredCodec = "avc1.640029";
+        try {
+          this.decoder.configure({
+            codec: "avc1.640029",
+            optimizeForLatency: true,
+            hardwareAcceleration: "no-preference",
+          });
+        } catch {
+          // Leave decoder unconfigured until next config packet
+        }
+      }
+    }
   }
 
   private tickFps(): void {

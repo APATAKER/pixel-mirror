@@ -13,12 +13,12 @@ Bound exclusively to loopback (`127.0.0.1`) while the Pixel Mirror desktop app i
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/v1/health` | Liveness probe (`{"ok": true, "version": "0.1.0"}`). |
-| `GET` | `/v1/status` | Connection state, paired device info, video dimensions, orientation, screen power, audio/clipboard flags. |
+| `GET` | `/v1/status` | Connection state, active device info (`serial_id`, `manufacturer`), `paired_device` (latest), `paired_devices` (MRU list), video dimensions, orientation, screen power, audio/clipboard flags. |
 | `POST` | `/v1/devices/discover` | Trigger mDNS scan for `_adb-tls-connect._tcp` and `_adb-tls-pairing._tcp` devices. |
 | `POST` | `/v1/devices/pair` | Pair a device using Wireless Debugging code: `{"host": "192.168.1.42", "port": 37123, "code": "123456"}`. |
-| `POST` | `/v1/devices/connect` | Connect to a specific `{"serial": "..."}` or auto-connect the saved paired Pixel (`{}`). |
-| `POST` | `/v1/devices/disconnect` | Stop mirroring session cleanly and restore physical display power. |
-| `POST` | `/v1/devices/unpair` | Clear saved paired device metadata from local config. |
+| `POST` | `/v1/devices/connect` | Connect to a specific `{"serial": "..."}` (host, `host:port`, ADB serial, or saved `serial_id`) or auto-connect the most recently used reachable device (`{}`). |
+| `POST` | `/v1/devices/disconnect` | Stop mirroring session cleanly, disconnect Wi-Fi ADB TCP transport, and restore physical display power. |
+| `POST` | `/v1/devices/unpair` | Forget one saved device via optional `{"serial_id": "..."}` (forgets active device if connected, or clears all saved devices when disconnected with `{}`). |
 
 #### Example `GET /v1/status` Response
 ```json
@@ -27,11 +27,33 @@ Bound exclusively to loopback (`127.0.0.1`) while the Pixel Mirror desktop app i
   "device": {
     "name": "Pixel 10",
     "serial": "192.168.1.42:41923",
+    "serial_id": "58011FDAP00011",
+    "manufacturer": "Google",
     "android_version": "16",
     "width": 1080,
     "height": 2424,
     "orientation": "portrait"
   },
+  "paired_device": {
+    "name": "Pixel 10",
+    "serial_id": "58011FDAP00011",
+    "last_host": "192.168.1.42",
+    "last_port": 41923,
+    "mdns_instance_prefix": "adb-58011FDAP00011",
+    "android_version": "16",
+    "manufacturer": "Google"
+  },
+  "paired_devices": [
+    {
+      "name": "Pixel 10",
+      "serial_id": "58011FDAP00011",
+      "last_host": "192.168.1.42",
+      "last_port": 41923,
+      "mdns_instance_prefix": "adb-58011FDAP00011",
+      "android_version": "16",
+      "manufacturer": "Google"
+    }
+  ],
   "stream": {
     "preset": "balanced",
     "max_size": 1080,
@@ -78,18 +100,18 @@ The MCP server (`stdio` transport, launching or talking to the local REST API on
 | MCP Tool Name | Parameters | Description |
 | --- | --- | --- |
 | `pixel_status` | `{}` | Get current Pixel Mirror connection status, resolution, and settings. |
-| `pixel_connect` | `{ "serial"?: string }` | Auto-discover and connect to the paired Pixel 10 (launches desktop app if configured). |
-| `pixel_screenshot` | `{}` | Capture and return the current Pixel screen as base64 PNG image content. |
+| `pixel_connect` | `{ "serial"?: string }` | Auto-discover and connect to a paired Android device (launches desktop app if configured). |
+| `pixel_screenshot` | `{}` | Capture and return the current Android device screen as base64 PNG image content. |
 | `pixel_app_screenshot` | `{}` | Capture and return a PNG screenshot of the Pixel Mirror Windows desktop application window itself. |
 | `pixel_ui_tree` | `{ "include_invisible"?: boolean }` | Return structured UI element hierarchy with clickable bounds and labels. |
-| `pixel_tap` | `{ "x": number, "y": number, "normalized"?: boolean }` | Tap a coordinate on the Pixel screen. |
+| `pixel_tap` | `{ "x": number, "y": number, "normalized"?: boolean }` | Tap a coordinate on the device screen. |
 | `pixel_long_press` | `{ "x": number, "y": number, "duration_ms"?: number, "normalized"?: boolean }` | Long-press at a coordinate. |
 | `pixel_swipe` | `{ "x1": number, "y1": number, "x2": number, "y2": number, "duration_ms"?: number, "normalized"?: boolean }` | Swipe between two points. |
 | `pixel_scroll` | `{ "x": number, "y": number, "dx"?: number, "dy": number, "normalized"?: boolean }` | Scroll vertically/horizontally at a point. |
-| `pixel_type_text` | `{ "text": string, "submit"?: boolean }` | Type text into the currently focused field on the Pixel. |
+| `pixel_type_text` | `{ "text": string, "submit"?: boolean }` | Type text into the currently focused field on the Android device. |
 | `pixel_key_event` | `{ "key": "back" \| "home" \| "recents" \| "enter" \| "backspace" \| "power" \| "volume_up" \| "volume_down" }` | Send a system navigation or hardware key event. |
 | `pixel_launch_app` | `{ "package_name": string }` | Launch an Android app by package ID (e.g., `com.google.android.youtube`). |
-| `pixel_set_screen_power` | `{ "on": boolean }` | Turn the Pixel's physical screen off or on while mirroring continues. |
+| `pixel_set_screen_power` | `{ "on": boolean }` | Turn the Android device's physical screen off or on while mirroring continues. |
 
 ---
 
@@ -109,6 +131,7 @@ pixel-mirror-cli type "Hello from Windows" --submit
 pixel-mirror-cli key home
 pixel-mirror-cli launch com.android.settings
 pixel-mirror-cli screen off
+pixel-mirror-cli unpair --serial-id R5CX123456A
 ```
 
 ---

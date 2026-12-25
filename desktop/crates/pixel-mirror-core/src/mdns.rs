@@ -117,7 +117,16 @@ impl MdnsWatcher {
     }
 
     pub async fn discover(&self, adb: &AdbManager, wait_ms: u64) -> DiscoveryResult {
-        if wait_ms >= 250 {
+        self.discover_with_refresh(adb, wait_ms, true).await
+    }
+
+    pub async fn discover_with_refresh(
+        &self,
+        adb: &AdbManager,
+        wait_ms: u64,
+        allow_refresh: bool,
+    ) -> DiscoveryResult {
+        if allow_refresh && wait_ms >= 250 {
             self.refresh_browsers_if_due().await;
         }
         if wait_ms > 0 {
@@ -374,5 +383,47 @@ mod tests {
         evict_endpoint_from_map(&mut map, "192.168.1.8", 41079);
         assert_eq!(map.len(), 1);
         assert_eq!(map["fresh"].service.port, 34453);
+    }
+
+    #[test]
+    fn merge_preserves_multiple_simultaneous_android_devices() {
+        let cached = vec![DiscoveredService {
+            kind: ServiceKind::Connect,
+            instance_name: "adb-58111FDCR0039T-fbVHB1".to_string(),
+            host: "192.168.1.8".to_string(),
+            port: 44589,
+            device_name: Some("Pixel 10".to_string()),
+        }];
+        let live = vec![
+            DiscoveredService {
+                kind: ServiceKind::Connect,
+                instance_name: "adb-58111FDCR0039T-fbVHB1".to_string(),
+                host: "192.168.1.8".to_string(),
+                port: 44205,
+                device_name: None,
+            },
+            DiscoveredService {
+                kind: ServiceKind::Connect,
+                instance_name: "adb-R5CX123456A-k9L2mN".to_string(),
+                host: "192.168.1.55".to_string(),
+                port: 39101,
+                device_name: Some("Galaxy S25 Ultra".to_string()),
+            },
+        ];
+
+        let merged = merge_discovered_services(cached, live);
+        assert_eq!(merged.len(), 2);
+        let pixel = merged
+            .iter()
+            .find(|s| s.host == "192.168.1.8")
+            .expect("pixel should be present");
+        let samsung = merged
+            .iter()
+            .find(|s| s.host == "192.168.1.55")
+            .expect("samsung should be present");
+        assert_eq!(pixel.port, 44205);
+        assert_eq!(pixel.device_name.as_deref(), Some("Pixel 10"));
+        assert_eq!(samsung.port, 39101);
+        assert_eq!(samsung.device_name.as_deref(), Some("Galaxy S25 Ultra"));
     }
 }

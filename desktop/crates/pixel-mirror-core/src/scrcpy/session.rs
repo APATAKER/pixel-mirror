@@ -88,9 +88,25 @@ pub enum StatusEvent {
         height: u32,
         orientation: Orientation,
     },
+    Warning {
+        message: String,
+    },
     SessionEnded {
         reason: Option<String>,
     },
+}
+
+pub fn detect_oem_stderr_warning(line: &str) -> Option<&'static str> {
+    let lower = line.to_ascii_lowercase();
+    if line.contains("INJECT_EVENTS")
+        || (line.contains("SecurityException")
+            && (lower.contains("inject") || lower.contains("permission")))
+    {
+        return Some(
+            "Touch/keyboard input was blocked by Android security settings. On Xiaomi/HyperOS enable 'USB debugging (Security settings)'; on Oppo/OnePlus/Realme enable 'Disable permission monitoring'; on Samsung check Security → Auto Blocker.",
+        );
+    }
+    None
 }
 
 pub type SharedFrame = Arc<Vec<u8>>;
@@ -267,6 +283,7 @@ impl ScrcpySession {
             tasks.push(tokio::spawn(drain_stderr_logs(
                 stderr,
                 stderr_lines.clone(),
+                event_tx.clone(),
             )));
         }
 
@@ -762,10 +779,20 @@ async fn drain_process_logs<R: tokio::io::AsyncRead + Unpin>(reader: R, label: &
 async fn drain_stderr_logs<R: tokio::io::AsyncRead + Unpin>(
     reader: R,
     captured: Arc<StdMutex<Vec<String>>>,
+    event_tx: mpsc::UnboundedSender<StatusEvent>,
 ) {
     let mut lines = BufReader::new(reader).lines();
+    let mut warned = false;
     while let Ok(Some(line)) = lines.next_line().await {
         warn!("[scrcpy-stderr] {line}");
+        if !warned {
+            if let Some(msg) = detect_oem_stderr_warning(&line) {
+                warned = true;
+                let _ = event_tx.send(StatusEvent::Warning {
+                    message: msg.to_string(),
+                });
+            }
+        }
         if let Ok(mut guard) = captured.lock() {
             guard.push(line);
             if guard.len() > 20 {
@@ -819,5 +846,16 @@ mod tests {
                 size: 9001
             }
         );
+    }
+
+    #[test]
+    fn detects_oem_inject_events_security_exception() {
+        let msg = detect_oem_stderr_warning(
+            "java.lang.SecurityException: Injecting to another application requires INJECT_EVENTS permission",
+        );
+        assert!(msg.is_some());
+        assert!(msg.unwrap().contains("Auto Blocker"));
+        assert!(msg.unwrap().contains("USB debugging (Security settings)"));
+        assert!(detect_oem_stderr_warning("INFO: Device: [samsung] samsung SM-S938B").is_none());
     }
 }

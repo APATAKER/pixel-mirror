@@ -151,11 +151,27 @@ jobs:
     needs: [build-android, build-desktop]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
       - name: Download release artifacts
         uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Generate release notes
+        env:
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python3 .github/scripts/generate-release-notes.py \
+            --tag "$RELEASE_TAG" \
+            --repo "$GH_REPO" \
+            --changelog CHANGELOG.md \
+            --output release-notes.md
 
       - name: Create GitHub Release
         env:
@@ -173,10 +189,13 @@ jobs:
           printf '  - %s\n' "${ASSETS[@]}"
           if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --repo "$GH_REPO" --clobber
+            gh release edit "$RELEASE_TAG" \
+              --repo "$GH_REPO" \
+              --title "Pixel Mirror $RELEASE_TAG" \
+              --notes-file release-notes.md
           else
             gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
               --repo "$GH_REPO" \
               --title "Pixel Mirror $RELEASE_TAG" \
-              --notes "Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). See the [Code Signing Policy](https://github.com/APATAKER/pixel-mirror#code-signing-policy)." \
-              --generate-notes
+              --notes-file release-notes.md
           fi

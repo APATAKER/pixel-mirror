@@ -1,20 +1,21 @@
 # Pixel Mirror
 
-Seamless Wi-Fi screen mirroring, remote control, and AI automation for **Google Pixel (Android 14–16)** on **Windows 11** — inspired by macOS iPhone Mirroring. No root, no USB cable after one-time pairing, and no cloud servers.
+Seamless Wi-Fi screen mirroring, remote control, and AI automation for **Android 11+ devices (Google Pixel, Samsung Galaxy, OnePlus, Xiaomi, tablets, and foldables)** on **Windows 11** — inspired by macOS iPhone Mirroring. No root, no USB cable after one-time pairing, and no cloud servers.
 
 ## Architecture at a Glance
 
 - **Wireless Debugging (TLS + mDNS):** Uses Android's built-in authenticated Wireless Debugging daemon for one-time Wi-Fi pairing and automatic local discovery (`_adb-tls-connect._tcp`).
 - **Windows 11 Desktop App (`desktop/` — Rust + Tauri v2 + TypeScript):**
-  - Sleek dark-bezel floating window with dynamic portrait/landscape rotation.
+  - Multi-device saved profiles (`paired_devices`) with clean **Disconnect & Switch Device** handoff and per-device **Forget** controls.
+  - Sleek dark-bezel floating window with adaptive sizing across phones, foldables, and tablets plus dynamic portrait/landscape rotation.
   - Self-contained Windows installer bundling official Google `adb` and `scrcpy-server` (Apache 2.0).
-  - Hardware-accelerated H.264 decoding via WebCodecs (`1080p @ 60fps, 8 Mbps` default, with Sharp / Balanced / Low-Bandwidth presets).
+  - Hardware-accelerated H.264 decoding via WebCodecs (`1080p @ 60fps, 8 Mbps` default, with Sharp / Balanced / Low-Bandwidth presets) with automatic fallback when an OEM stream fails hardware decode.
   - Full mouse-to-touch control (`click` = tap, `hold` = long-press, `drag` = swipe, `wheel` = scroll, `Ctrl+Wheel` = pinch-to-zoom) and direct Windows keyboard input.
-  - Pixel physical screen stays **ON by default** with a toolbar toggle to turn it off.
+  - Physical device screen stays **ON by default** with a toolbar toggle to turn it off.
   - Toggleable audio streaming and clipboard sync for seamless coexistence with **Microsoft Phone Link**.
-  - Built-in **local REST API**, **MCP server**, and **CLI** (active while the desktop app is open) so AI agents can inspect screenshots/UI trees and automate the Pixel.
+  - Built-in **local REST API**, **MCP server**, and **CLI** (active while the desktop app is open) so AI agents can inspect screenshots/UI trees and automate the connected Android device.
 - **Pixel Companion App (`android/` — Kotlin + Jetpack Compose):**
-  - Ultra-minimal helper APK (`com.pixelmirror.companion`) for Pixel 10 / Android 14–16.
+  - Ultra-minimal optional helper APK (`com.pixelmirror.companion`) for Pixel 10 / Android 14–16 (other Android 11+ devices such as Samsung Galaxy can pair directly via **Settings → Developer options → Wireless debugging**).
   - Displays local Wi-Fi IP, Wireless Debugging & Developer Options readiness, pairing guide, and a **1-tap shortcut** (plus a Quick Settings tile) to open Wireless Debugging settings after a reboot.
 
 ## Repository Structure
@@ -48,6 +49,7 @@ See [`docs/MSI_HANDOFF.md`](docs/MSI_HANDOFF.md) for setting up and building the
 
 ## Documentation
 
+- [`CHANGELOG.md`](CHANGELOG.md) — Release history and unreleased changes (automatically published to GitHub Releases on `v*` tags).
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Full design decisions, discovery/pairing flow, and Microsoft Phone Link notes.
 - [`docs/PROTOCOL.md`](docs/PROTOCOL.md) — Local HTTP REST API, MCP server tools, and CLI specification for AI automation.
 - [`docs/MSI_HANDOFF.md`](docs/MSI_HANDOFF.md) — Implementation blueprint for the Windows Rust desktop app.

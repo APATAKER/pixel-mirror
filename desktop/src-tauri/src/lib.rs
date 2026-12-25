@@ -82,9 +82,12 @@ async fn disconnect_device(state: tauri::State<'_, AppState>) -> Result<StatusRe
 }
 
 #[tauri::command]
-async fn unpair_device(state: tauri::State<'_, AppState>) -> Result<StatusResponse, String> {
+async fn unpair_device(
+    state: tauri::State<'_, AppState>,
+    serial_id: Option<String>,
+) -> Result<StatusResponse, String> {
     let ctrl = state.controller.clone();
-    ctrl.unpair().await.map_err(|e| e.to_string())
+    ctrl.unpair(serial_id).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
