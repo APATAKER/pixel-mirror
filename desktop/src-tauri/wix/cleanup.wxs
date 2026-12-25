@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <!-- Optional silent uninstall flag: msiexec /x <ProductCode> DELETE_APP_DATA=1 -->
+    <Property Id="DELETE_APP_DATA" Secure="yes" />
+
+    <!-- Referenced by tauri.conf.json bundle.windows.wix.componentRefs so this fragment is linked -->
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="PixelMirrorCleanupMarker" Guid="b7e4c2a1-9f63-4d8e-a152-3c8e7f2b9104">
+        <RegistryValue Root="HKMU"
+                       Key="Software\pixelmirror\Pixel Mirror"
+                       Name="CleanupHook"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <!-- Stop pixel-mirror.exe, bundled adb.exe, and any process running from INSTALLDIR
+         before InstallValidate checks for locked files. -->
+    <CustomAction Id="StopPixelMirrorProcesses"
+                  Directory="TARGETDIR"
+                  Execute="immediate"
+                  Impersonate="yes"
+                  Return="ignore"
+                  ExeCommand="powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command &quot;&amp; [\{] param([\[]string[\]]$p) $d = [\[]System.IO.Path[\]]::GetFullPath($p).TrimEnd([\[]char[\]]92); if (-not $d) [\{] return [\}]; $prefix = $d + [\[]char[\]]92 + '*'; $procs = @(Get-CimInstance Win32_Process | Where-Object [\{] $_.ExecutablePath -and $_.ExecutablePath -ilike $prefix [\}]); $procs | Where-Object [\{] $_.Name -ieq 'pixel-mirror.exe' [\}] | ForEach-Object [\{] Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue [\}] ; Start-Sleep -Milliseconds 250; $adb = Join-Path $d 'adb.exe'; if (($procs | Where-Object [\{] $_.Name -ieq 'adb.exe' [\}]) -and (Test-Path -LiteralPath $adb)) [\{] &amp; $adb kill-server 2&gt;$null | Out-Null; Start-Sleep -Milliseconds 300 [\}]; Get-CimInstance Win32_Process | Where-Object [\{] $_.ExecutablePath -and $_.ExecutablePath -ilike $prefix [\}] | ForEach-Object [\{] Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue [\}] ; Start-Sleep -Milliseconds 200 [\}] '[INSTALLDIR].'&quot;" />
+
+    <!-- Elevated fallback in case any process under INSTALLDIR is running elevated. -->
+    <CustomAction Id="StopPixelMirrorProcessesDeferred"
+                  Directory="TARGETDIR"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore"
+                  ExeCommand="powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command &quot;&amp; [\{] param([\[]string[\]]$p) $d = [\[]System.IO.Path[\]]::GetFullPath($p).TrimEnd([\[]char[\]]92); if (-not $d) [\{] return [\}]; $prefix = $d + [\[]char[\]]92 + '*'; $procs = @(Get-CimInstance Win32_Process | Where-Object [\{] $_.ExecutablePath -and $_.ExecutablePath -ilike $prefix [\}]); $procs | Where-Object [\{] $_.Name -ieq 'pixel-mirror.exe' [\}] | ForEach-Object [\{] Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue [\}] ; Start-Sleep -Milliseconds 250; $adb = Join-Path $d 'adb.exe'; if (($procs | Where-Object [\{] $_.Name -ieq 'adb.exe' [\}]) -and (Test-Path -LiteralPath $adb)) [\{] &amp; $adb kill-server 2&gt;$null | Out-Null; Start-Sleep -Milliseconds 300 [\}]; Get-CimInstance Win32_Process | Where-Object [\{] $_.ExecutablePath -and $_.ExecutablePath -ilike $prefix [\}] | ForEach-Object [\{] Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue [\}] ; Start-Sleep -Milliseconds 200 [\}] '[INSTALLDIR].'&quot;" />
+
+    <!-- Interactive uninstall prompt offering an opt-in checkbox to delete saved config and app data. -->
+    <CustomAction Id="PromptAndCleanUserAppData"
+                  Directory="TARGETDIR"
+                  Execute="immediate"
+                  Impersonate="yes"
+                  Return="ignore"
+                  ExeCommand="powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command &quot;Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $form = New-Object System.Windows.Forms.Form; $form.Text = 'Pixel Mirror Uninstall'; $form.Size = New-Object System.Drawing.Size(460, 185); $form.StartPosition = 'CenterScreen'; $form.FormBorderStyle = 'FixedDialog'; $form.MaximizeBox = $false; $form.MinimizeBox = $false; $form.TopMost = $true; $lbl = New-Object System.Windows.Forms.Label; $lbl.Text = 'Pixel Mirror has been uninstalled.'; $lbl.Location = New-Object System.Drawing.Point(20, 20); $lbl.Size = New-Object System.Drawing.Size(410, 24); $form.Controls.Add($lbl); $cb = New-Object System.Windows.Forms.CheckBox; $cb.Text = 'Delete saved configuration and app data (paired devices, settings)'; $cb.Location = New-Object System.Drawing.Point(20, 52); $cb.Size = New-Object System.Drawing.Size(415, 36); $cb.Checked = $false; $form.Controls.Add($cb); $btn = New-Object System.Windows.Forms.Button; $btn.Text = 'Finish'; $btn.Location = New-Object System.Drawing.Point(340, 102); $btn.Size = New-Object System.Drawing.Size(90, 28); $btn.DialogResult = [\[]System.Windows.Forms.DialogResult[\]]::OK; $form.AcceptButton = $btn; $form.Controls.Add($btn); if ($form.ShowDialog() -eq [\[]System.Windows.Forms.DialogResult[\]]::OK -and $cb.Checked) [\{] $dirs = @(); if ($env:APPDATA) [\{] $dirs += (Join-Path $env:APPDATA 'PixelMirror'); $dirs += (Join-Path $env:APPDATA 'com.pixelmirror.desktop') [\}] ; if ($env:LOCALAPPDATA) [\{] $dirs += (Join-Path $env:LOCALAPPDATA 'com.pixelmirror.desktop') [\}] ; $dirs | ForEach-Object [\{] if (Test-Path -LiteralPath $_) [\{] Remove-Item -LiteralPath $_ -Recurse -Force -ErrorAction SilentlyContinue [\}] [\}] [\}]&quot;" />
+
+    <!-- Silent uninstall option when DELETE_APP_DATA=1 is supplied. -->
+    <CustomAction Id="SilentCleanUserAppData"
+                  Directory="TARGETDIR"
+                  Execute="immediate"
+                  Impersonate="yes"
+                  Return="ignore"
+                  ExeCommand="powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command &quot;$dirs = @(); if ($env:APPDATA) [\{] $dirs += (Join-Path $env:APPDATA 'PixelMirror'); $dirs += (Join-Path $env:APPDATA 'com.pixelmirror.desktop') [\}] ; if ($env:LOCALAPPDATA) [\{] $dirs += (Join-Path $env:LOCALAPPDATA 'com.pixelmirror.desktop') [\}] ; $dirs | ForEach-Object [\{] if (Test-Path -LiteralPath $_) [\{] Remove-Item -LiteralPath $_ -Recurse -Force -ErrorAction SilentlyContinue [\}] [\}]&quot;" />
+
+    <InstallExecuteSequence>
+      <Custom Action="StopPixelMirrorProcesses" Before="InstallValidate"><![CDATA[Installed OR WIX_UPGRADE_DETECTED]]></Custom>
+      <Custom Action="StopPixelMirrorProcessesDeferred" Before="RemoveFiles"><![CDATA[Installed OR WIX_UPGRADE_DETECTED]]></Custom>
+      <Custom Action="PromptAndCleanUserAppData" After="InstallFinalize"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND UILevel >= 3 AND NOT DELETE_APP_DATA]]></Custom>
+      <Custom Action="SilentCleanUserAppData" After="InstallFinalize"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND DELETE_APP_DATA="1"]]></Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

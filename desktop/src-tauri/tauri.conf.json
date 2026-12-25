@@ -47,6 +47,19 @@
       "resources/scrcpy-server.version": "resources/scrcpy-server.version",
       "binaries/AdbWinApi.dll": "AdbWinApi.dll",
       "binaries/AdbWinUsbApi.dll": "AdbWinUsbApi.dll"
+    },
+    "windows": {
+      "nsis": {
+        "languages": ["English"],
+        "installerHooks": "./nsis/hooks.nsh",
+        "customLanguageFiles": {
+          "English": "./nsis/English.nsh"
+        }
+      },
+      "wix": {
+        "fragmentPaths": ["./wix/cleanup.wxs"],
+        "componentRefs": ["PixelMirrorCleanupMarker"]
+      }
     }
   }
 }

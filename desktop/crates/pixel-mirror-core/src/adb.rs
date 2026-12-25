@@ -42,6 +42,45 @@ impl AdbManager {
         &self.scrcpy_version
     }
 
+    pub async fn stop_bundled_server_if_running(&self) {
+        let current_exe = std::env::current_exe().ok();
+        if !is_bundled_adb_path(&self.adb_path, current_exe.as_deref()) {
+            return;
+        }
+
+        #[cfg(windows)]
+        {
+            let target = self.adb_path.clone();
+            let running =
+                tokio::task::spawn_blocking(move || find_running_adb_pids_for_path(&target))
+                    .await
+                    .unwrap_or_default();
+            if running.is_empty() {
+                return;
+            }
+
+            let _ = self
+                .run_adb(&["kill-server"], Duration::from_millis(1200))
+                .await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+
+            let target_after = self.adb_path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                for pid in find_running_adb_pids_for_path(&target_after) {
+                    terminate_pid(pid);
+                }
+            })
+            .await;
+        }
+
+        #[cfg(not(windows))]
+        {
+            let _ = self
+                .run_adb(&["kill-server"], Duration::from_millis(1200))
+                .await;
+        }
+    }
+
     fn base_command(&self) -> Command {
         let mut cmd = Command::new(&self.adb_path);
         cmd.kill_on_drop(true);
@@ -486,6 +525,133 @@ fn resolve_adb_path() -> PathBuf {
     PathBuf::from("adb")
 }
 
+fn normalize_windows_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix("//?/"))
+        .unwrap_or(&raw);
+    stripped
+        .replace('/', r"\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+fn paths_match_windows(a: &Path, b: &Path) -> bool {
+    normalize_windows_path(a) == normalize_windows_path(b)
+}
+
+fn is_bundled_adb_path(adb_path: &Path, current_exe: Option<&Path>) -> bool {
+    let Some(exe) = current_exe else {
+        return false;
+    };
+    let Some(exe_dir) = exe.parent() else {
+        return false;
+    };
+    let Some(adb_parent) = adb_path.parent() else {
+        return false;
+    };
+    if adb_parent.as_os_str().is_empty() {
+        return false;
+    }
+
+    let dirs_match = |a: &Path, b: &Path| {
+        if cfg!(windows) {
+            paths_match_windows(a, b)
+        } else {
+            a == b
+        }
+    };
+
+    if dirs_match(adb_parent, exe_dir) {
+        return true;
+    }
+    if adb_parent
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("binaries"))
+    {
+        if let Some(grandparent) = adb_parent.parent() {
+            return dirs_match(grandparent, exe_dir);
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn find_running_adb_pids_for_path(target: &Path) -> Vec<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let mut pids = Vec::new();
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+        return pids;
+    }
+
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+
+    if unsafe { Process32FirstW(snapshot, &mut entry) } != 0 {
+        loop {
+            let name_len = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let exe_name = String::from_utf16_lossy(&entry.szExeFile[..name_len]);
+            if exe_name.eq_ignore_ascii_case("adb.exe") {
+                let handle = unsafe {
+                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID)
+                };
+                if !handle.is_null() {
+                    let mut buf = vec![0u16; 4096];
+                    let mut size = buf.len() as u32;
+                    let ok = unsafe {
+                        QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size)
+                    };
+                    unsafe {
+                        CloseHandle(handle);
+                    }
+                    if ok != 0 {
+                        let image_path = String::from_utf16_lossy(&buf[..size as usize]);
+                        if paths_match_windows(Path::new(&image_path), target) {
+                            pids.push(entry.th32ProcessID);
+                        }
+                    }
+                }
+            }
+            if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+
+    unsafe {
+        CloseHandle(snapshot);
+    }
+    pids
+}
+
+#[cfg(windows)]
+fn terminate_pid(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+
+    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    if !handle.is_null() {
+        unsafe {
+            TerminateProcess(handle, 0);
+            CloseHandle(handle);
+        }
+    }
+}
+
 fn resolve_scrcpy_server_path(hint: Option<&Path>) -> Option<PathBuf> {
     if let Ok(env_path) = std::env::var("PIXEL_MIRROR_SCRCPY_SERVER") {
         let p = PathBuf::from(env_path);
@@ -624,5 +790,39 @@ studio-998877\t_adb-tls-pairing._tcp\t192.168.1.42:37123
             parse_pair_guid("Failed: Wrong password or connection was dropped."),
             None
         );
+    }
+
+    #[test]
+    fn detects_bundled_adb_vs_external_adb() {
+        let exe = Path::new(r"D:\Program Files\Pixel Mirror\pixel-mirror.exe");
+        assert!(is_bundled_adb_path(
+            Path::new(r"D:\Program Files\Pixel Mirror\adb.exe"),
+            Some(exe)
+        ));
+        assert!(is_bundled_adb_path(
+            Path::new(r"D:\Program Files\Pixel Mirror\binaries\adb-x86_64-pc-windows-msvc.exe"),
+            Some(exe)
+        ));
+        assert!(!is_bundled_adb_path(Path::new("adb"), Some(exe)));
+        assert!(!is_bundled_adb_path(
+            Path::new(r"C:\Android\Sdk\platform-tools\adb.exe"),
+            Some(exe)
+        ));
+        assert!(!is_bundled_adb_path(
+            Path::new(r"D:\Program Files\Pixel Mirror\adb.exe"),
+            None
+        ));
+    }
+
+    #[test]
+    fn matches_windows_paths_case_insensitively_and_strips_verbatim_prefix() {
+        assert!(paths_match_windows(
+            Path::new(r"\\?\D:\Program Files\Pixel Mirror\adb.exe"),
+            Path::new("d:/program files/pixel mirror/adb.exe")
+        ));
+        assert!(!paths_match_windows(
+            Path::new(r"D:\Program Files\Pixel Mirror\adb.exe"),
+            Path::new(r"C:\Android\Sdk\platform-tools\adb.exe")
+        ));
     }
 }

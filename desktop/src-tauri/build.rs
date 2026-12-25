@@ -17,6 +17,8 @@ fn main() {
     copy_adb_dlls_to_target(&manifest_dir);
     println!("cargo:rerun-if-changed=binaries");
     println!("cargo:rerun-if-changed=resources");
+    println!("cargo:rerun-if-changed=nsis");
+    println!("cargo:rerun-if-changed=wix");
     tauri_build::build();
 }
 

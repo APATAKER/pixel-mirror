@@ -863,6 +863,7 @@ impl CoreController {
 
     pub async fn shutdown(self: &Arc<Self>) {
         let _ = self.disconnect().await;
+        self.adb.stop_bundled_server_if_running().await;
     }
 
     async fn active_device_dims(&self) -> anyhow::Result<(u16, u16)> {
