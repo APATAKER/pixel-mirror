@@ -61,5 +61,16 @@
         "componentRefs": ["PixelMirrorCleanupMarker"]
       }
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdBQkZBNDI5RjU5NTBGNkUKUldSdUQ1WDFLYVMvZXFtZ1VoSFg0dGRtZnlrb3hqMnQ0cHpacmR5R2g1YSswRk5lZTZIUk9lY28K",
+      "endpoints": [
+        "https://github.com/APATAKER/pixel-mirror/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

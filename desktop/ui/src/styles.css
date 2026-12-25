@@ -50,6 +50,7 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   flex-shrink: 0;
 }
 
@@ -100,6 +101,11 @@ html, body {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-actions button {
+  -webkit-app-region: no-drag;
 }
 
 .win-btn {
@@ -119,6 +125,136 @@ html, body {
 .win-btn:hover {
   background: rgba(148, 163, 184, 0.16);
   color: var(--text);
+}
+
+.win-btn:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.win-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.win-btn-update {
+  width: 24px;
+}
+
+.win-btn-update.is-checking svg {
+  animation: spin 0.85s linear infinite;
+}
+
+.update-status-chip {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  max-width: 82px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid var(--border);
+  background: rgba(30, 41, 59, 0.85);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.update-status-chip.is-ok {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.35);
+  color: #86efac;
+}
+
+.update-status-chip.is-error {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.38);
+  color: #fca5a5;
+}
+
+.update-pill {
+  position: relative;
+  overflow: hidden;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.16);
+  color: #bae6fd;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 112px;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.update-pill:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.28);
+  border-color: rgba(56, 189, 248, 0.72);
+  color: #f0f9ff;
+}
+
+.update-pill:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.update-pill.is-installing {
+  cursor: wait;
+  border-color: rgba(56, 189, 248, 0.58);
+  color: #e0f2fe;
+}
+
+.update-pill-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--update-progress, 0%);
+  background: rgba(56, 189, 248, 0.35);
+  pointer-events: none;
+  transition: width 0.18s ease-out;
+}
+
+.update-pill.is-indeterminate .update-pill-fill {
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    rgba(56, 189, 248, 0.08) 0%,
+    rgba(56, 189, 248, 0.42) 50%,
+    rgba(56, 189, 248, 0.08) 100%
+  );
+  animation: update-shimmer 1.1s ease-in-out infinite;
+}
+
+.update-pill-label {
+  position: relative;
+  z-index: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@keyframes update-shimmer {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+@media (max-width: 390px) {
+  .titlebar.has-update-pill .stream-metrics {
+    display: none;
+  }
 }
 
 .win-btn-close:hover {
@@ -203,6 +339,13 @@ html, body {
   gap: 12px;
 }
 
+.brand-badge-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .brand-badge {
   display: inline-flex;
   align-items: center;
@@ -212,6 +355,15 @@ html, body {
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--accent);
+}
+
+.app-version {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  font-family: ui-monospace, Consolas, monospace;
+  opacity: 0.82;
+  flex-shrink: 0;
 }
 
 .brand-pill {

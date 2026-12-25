@@ -5,6 +5,16 @@ import { LogicalSize, PhysicalPosition } from "@tauri-apps/api/dpi";
 import { currentMonitor, getCurrentWindow, primaryMonitor } from "@tauri-apps/api/window";
 import { AudioPlayer } from "./audioPlayer";
 import { InputHandler } from "./inputHandler";
+import {
+  formatCheckButtonTooltip,
+  formatInstallProgressView,
+  formatUpdateError,
+  formatUpdatePillLabel,
+  formatUpdateTooltip,
+  formatVersionTag,
+  type UpdateInfo,
+  type UpdateProgressEvent,
+} from "./updateUi";
 import { VideoPlayer } from "./videoPlayer";
 import {
   computeAutoFitWindowSize,
@@ -103,6 +113,11 @@ const canvas = document.getElementById("mirror-canvas") as HTMLCanvasElement;
 
 const btnMinimize = document.getElementById("btn-minimize") as HTMLButtonElement;
 const btnClose = document.getElementById("btn-close") as HTMLButtonElement;
+const btnCheckUpdate = document.getElementById("btn-check-update") as HTMLButtonElement;
+const btnUpdatePill = document.getElementById("btn-update-pill") as HTMLButtonElement;
+const updatePillLabel = document.getElementById("update-pill-label") as HTMLSpanElement;
+const updateStatusChip = document.getElementById("update-status-chip") as HTMLSpanElement;
+const appVersionEl = document.getElementById("app-version") as HTMLSpanElement;
 const btnScan = document.getElementById("btn-scan") as HTMLButtonElement;
 const btnScanLabel = document.getElementById("btn-scan-label") as HTMLSpanElement;
 const btnAutoConnect = document.getElementById("btn-auto-connect") as HTMLButtonElement;
@@ -151,6 +166,16 @@ let discoveryLoopPromise: Promise<void> | null = null;
 let discoveryEpoch = 0;
 let autoScanTimer: number | null = null;
 let lastPairingSignature = "";
+
+let appVersion: string | null = null;
+let availableUpdate: UpdateInfo | null = null;
+let updateCheckInFlight = false;
+let updateCheckManualRequested = false;
+let isInstallingUpdate = false;
+let installErrorReported = false;
+let updateError: string | null = null;
+let updateFeedbackTimer: number | null = null;
+let startupUpdateTimer: number | null = null;
 
 const videoPlayer = new VideoPlayer(
   canvas,
@@ -663,8 +688,14 @@ function renderStatus(status: StatusResponse): void {
       status.device.height
     );
 
-    if (status.last_error && status.last_error !== dismissedWarning) {
-      connectedWarningText.textContent = status.last_error;
+    const warningText =
+      status.last_error && status.last_error !== dismissedWarning
+        ? status.last_error
+        : updateError && updateError !== dismissedWarning
+          ? updateError
+          : null;
+    if (warningText) {
+      connectedWarningText.textContent = warningText;
       connectedWarning.hidden = false;
     } else {
       connectedWarning.hidden = true;
@@ -714,9 +745,10 @@ function renderStatus(status: StatusResponse): void {
         "Enable Wireless Debugging in Developer Options on your Android device (Android 11+), then pair once or connect automatically over Wi-Fi.";
     }
 
-    if (status.last_error) {
+    const bannerError = status.last_error || updateError;
+    if (bannerError) {
       errorBanner.hidden = false;
-      errorBanner.textContent = status.last_error;
+      errorBanner.textContent = bannerError;
     } else {
       errorBanner.hidden = true;
       errorBanner.textContent = "";
@@ -985,6 +1017,7 @@ async function connectWithSerial(
   serial: string | null,
   triggerBtn?: HTMLButtonElement
 ): Promise<boolean> {
+  updateError = null;
   errorBanner.hidden = true;
   const prevText = triggerBtn?.textContent ?? "";
   if (triggerBtn) {
@@ -1008,11 +1041,226 @@ async function connectWithSerial(
   }
 }
 
+function syncCheckUpdateButton(): void {
+  const checking = updateCheckInFlight && updateCheckManualRequested;
+  btnCheckUpdate.disabled = checking || isInstallingUpdate;
+  btnCheckUpdate.classList.toggle("is-checking", checking);
+  btnCheckUpdate.setAttribute("aria-busy", checking ? "true" : "false");
+  const tooltip = formatCheckButtonTooltip(appVersion, checking);
+  btnCheckUpdate.title = tooltip;
+  btnCheckUpdate.setAttribute("aria-label", tooltip);
+}
+
+function clearUpdateFeedback(): void {
+  if (updateFeedbackTimer !== null) {
+    window.clearTimeout(updateFeedbackTimer);
+    updateFeedbackTimer = null;
+  }
+  updateStatusChip.hidden = true;
+  updateStatusChip.textContent = "";
+  updateStatusChip.title = "";
+  updateStatusChip.classList.remove("is-ok", "is-error");
+}
+
+function showUpdateFeedback(
+  label: string,
+  kind: "ok" | "error",
+  tooltip?: string,
+  durationMs = 3200
+): void {
+  clearUpdateFeedback();
+  updateStatusChip.textContent = label;
+  updateStatusChip.title = tooltip || label;
+  updateStatusChip.classList.add(kind === "ok" ? "is-ok" : "is-error");
+  updateStatusChip.hidden = false;
+  updateFeedbackTimer = window.setTimeout(() => {
+    updateFeedbackTimer = null;
+    clearUpdateFeedback();
+  }, durationMs);
+}
+
+function showUpdateError(message: string): void {
+  updateError = message;
+  if (currentStatus?.state === "connected") {
+    if (dismissedWarning === message) {
+      dismissedWarning = null;
+    }
+    connectedWarningText.textContent = message;
+    connectedWarning.hidden = false;
+  } else {
+    errorBanner.textContent = message;
+    errorBanner.hidden = false;
+  }
+}
+
+function clearUpdateError(): void {
+  if (!updateError) return;
+  const prev = updateError;
+  updateError = null;
+  if (currentStatus?.state === "connected") {
+    if (connectedWarningText.textContent === prev) {
+      if (currentStatus.last_error && currentStatus.last_error !== dismissedWarning) {
+        connectedWarningText.textContent = currentStatus.last_error;
+        connectedWarning.hidden = false;
+      } else {
+        connectedWarning.hidden = true;
+      }
+    }
+  } else if (errorBanner.textContent === prev) {
+    if (currentStatus?.last_error) {
+      errorBanner.textContent = currentStatus.last_error;
+      errorBanner.hidden = false;
+    } else {
+      errorBanner.textContent = "";
+      errorBanner.hidden = true;
+    }
+  }
+}
+
+function renderUpdatePillReady(): void {
+  if (!availableUpdate) {
+    btnUpdatePill.hidden = true;
+    titlebar?.classList.remove("has-update-pill");
+    return;
+  }
+  const label = formatUpdatePillLabel(availableUpdate);
+  const tooltip = formatUpdateTooltip(availableUpdate);
+  updatePillLabel.textContent = label;
+  btnUpdatePill.style.setProperty("--update-progress", "0%");
+  btnUpdatePill.classList.remove("is-installing", "is-indeterminate");
+  btnUpdatePill.disabled = false;
+  btnUpdatePill.setAttribute("aria-busy", "false");
+  btnUpdatePill.title = tooltip;
+  btnUpdatePill.setAttribute("aria-label", `${label}. Click to download and install.`);
+  btnUpdatePill.hidden = false;
+  titlebar?.classList.add("has-update-pill");
+}
+
+function restorePillAfterInstallError(message: string): void {
+  isInstallingUpdate = false;
+  renderUpdatePillReady();
+  syncCheckUpdateButton();
+  showUpdateError(message);
+}
+
+function handleUpdateProgress(ev: UpdateProgressEvent): void {
+  if (!isInstallingUpdate && ev.stage !== "error") {
+    return;
+  }
+  const view = formatInstallProgressView(availableUpdate, ev);
+  if (view.isError) {
+    installErrorReported = true;
+    restorePillAfterInstallError(view.errorMessage || "Update failed. Please try again.");
+    return;
+  }
+  updatePillLabel.textContent = view.label;
+  btnUpdatePill.style.setProperty(
+    "--update-progress",
+    `${view.percent !== null ? view.percent : 0}%`
+  );
+  btnUpdatePill.classList.toggle("is-indeterminate", view.indeterminate);
+  btnUpdatePill.title = view.tooltip;
+  btnUpdatePill.setAttribute("aria-label", view.tooltip);
+}
+
+async function runUpdateCheck(silent: boolean): Promise<void> {
+  if (isInstallingUpdate) {
+    return;
+  }
+  if (!silent && startupUpdateTimer !== null) {
+    window.clearTimeout(startupUpdateTimer);
+    startupUpdateTimer = null;
+  }
+  if (updateCheckInFlight) {
+    if (!silent) {
+      updateCheckManualRequested = true;
+      clearUpdateFeedback();
+      syncCheckUpdateButton();
+    }
+    return;
+  }
+
+  updateCheckInFlight = true;
+  updateCheckManualRequested = !silent;
+  if (!silent) {
+    clearUpdateFeedback();
+    clearUpdateError();
+  }
+  syncCheckUpdateButton();
+
+  try {
+    const info = await invoke<UpdateInfo | null>("check_for_update");
+    const wasManual = updateCheckManualRequested;
+    if (info) {
+      availableUpdate = info;
+      clearUpdateFeedback();
+      clearUpdateError();
+      renderUpdatePillReady();
+    } else {
+      availableUpdate = null;
+      renderUpdatePillReady();
+      if (wasManual) {
+        showUpdateFeedback("Up to date", "ok", "You are running the latest version.");
+      }
+    }
+  } catch (err) {
+    const wasManual = updateCheckManualRequested;
+    if (wasManual) {
+      const msg = formatUpdateError(err);
+      showUpdateFeedback("Check failed", "error", msg, 4000);
+      showUpdateError(`Update check failed: ${msg}`);
+    }
+  } finally {
+    updateCheckInFlight = false;
+    updateCheckManualRequested = false;
+    syncCheckUpdateButton();
+  }
+}
+
+async function startUpdateInstall(): Promise<void> {
+  if (isInstallingUpdate || !availableUpdate) {
+    return;
+  }
+  if (startupUpdateTimer !== null) {
+    window.clearTimeout(startupUpdateTimer);
+    startupUpdateTimer = null;
+  }
+  clearUpdateFeedback();
+  clearUpdateError();
+
+  isInstallingUpdate = true;
+  installErrorReported = false;
+  btnUpdatePill.disabled = true;
+  btnUpdatePill.setAttribute("aria-busy", "true");
+  btnUpdatePill.classList.add("is-installing", "is-indeterminate");
+  btnUpdatePill.style.setProperty("--update-progress", "0%");
+  updatePillLabel.textContent = "Updating…";
+  const initialTip = `Downloading ${formatVersionTag(availableUpdate.version)}…`;
+  btnUpdatePill.title = initialTip;
+  btnUpdatePill.setAttribute("aria-label", initialTip);
+  syncCheckUpdateButton();
+
+  try {
+    await invoke<void>("install_update");
+  } catch (err) {
+    if (!installErrorReported) {
+      restorePillAfterInstallError(formatUpdateError(err));
+    } else if (isInstallingUpdate) {
+      isInstallingUpdate = false;
+      renderUpdatePillReady();
+      syncCheckUpdateButton();
+    }
+  }
+}
+
 async function bootstrap(): Promise<void> {
   btnMinimize.onclick = () => void appWindow.minimize();
   btnClose.onclick = () => void appWindow.close();
+  btnCheckUpdate.onclick = () => void runUpdateCheck(false);
+  btnUpdatePill.onclick = () => void startUpdateInstall();
   btnDismissWarning.onclick = () => {
-    dismissedWarning = currentStatus?.last_error ?? null;
+    dismissedWarning = currentStatus?.last_error ?? updateError ?? null;
+    updateError = null;
     connectedWarning.hidden = true;
   };
 
@@ -1171,6 +1419,10 @@ async function bootstrap(): Promise<void> {
     renderStatus(ev.payload);
   });
 
+  await listen<UpdateProgressEvent>("pixel-mirror://update-progress", (ev) => {
+    handleUpdateProgress(ev.payload);
+  });
+
   void appWindow.onResized(() => {
     syncBezelFit();
     if (
@@ -1273,16 +1525,29 @@ async function bootstrap(): Promise<void> {
     scheduleMonitorCheck();
   });
 
-  const [status, streamInfo] = await Promise.all([
+  const [status, streamInfo, version] = await Promise.all([
     invoke<StatusResponse>("get_status"),
     invoke<{ ws_url: string }>("get_stream_info"),
+    invoke<string>("get_app_version").catch(() => null),
   ]);
+  if (version && version.trim()) {
+    appVersion = version.trim();
+    appVersionEl.textContent = formatVersionTag(appVersion);
+    appVersionEl.hidden = false;
+  }
+  syncCheckUpdateButton();
+
   renderStatus(status);
   videoPlayer.start(streamInfo.ws_url);
   if (status.state !== "connected") {
     void fitWindowToOverlay(false);
     void runDiscovery(false, true);
   }
+
+  startupUpdateTimer = window.setTimeout(() => {
+    startupUpdateTimer = null;
+    void runUpdateCheck(true);
+  }, 2500);
 }
 
 void bootstrap();

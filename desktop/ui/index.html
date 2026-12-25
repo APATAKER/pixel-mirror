@@ -14,10 +14,38 @@
           <span id="stream-metrics" class="stream-metrics" hidden></span>
         </div>
         <div class="titlebar-actions">
-          <button id="btn-minimize" class="win-btn" title="Minimize" aria-label="Minimize">
+          <span id="update-status-chip" class="update-status-chip" role="status" aria-live="polite" hidden></span>
+          <button
+            id="btn-update-pill"
+            type="button"
+            class="update-pill"
+            title="Install available update"
+            aria-label="Install available update"
+            aria-busy="false"
+            hidden
+          >
+            <span class="update-pill-fill" aria-hidden="true"></span>
+            <span id="update-pill-label" class="update-pill-label">Update</span>
+          </button>
+          <button
+            id="btn-check-update"
+            type="button"
+            class="win-btn win-btn-update"
+            title="Check for updates"
+            aria-label="Check for updates"
+            aria-busy="false"
+          >
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+              <path d="M3 3v5h5" />
+              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+              <path d="M16 16h5v5" />
+            </svg>
+          </button>
+          <button id="btn-minimize" type="button" class="win-btn" title="Minimize" aria-label="Minimize">
             <svg viewBox="0 0 16 16" width="12" height="12"><path d="M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           </button>
-          <button id="btn-close" class="win-btn win-btn-close" title="Close" aria-label="Close">
+          <button id="btn-close" type="button" class="win-btn win-btn-close" title="Close" aria-label="Close">
             <svg viewBox="0 0 16 16" width="12" height="12"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           </button>
         </div>
@@ -35,9 +63,12 @@
 
             <div id="overlay-panel" class="overlay-panel">
               <div class="overlay-card">
-                <div class="brand-badge">
-                  <span class="brand-pill"></span>
-                  <span>Wireless Debugging</span>
+                <div class="brand-badge-row">
+                  <div class="brand-badge">
+                    <span class="brand-pill"></span>
+                    <span>Wireless Debugging</span>
+                  </div>
+                  <span id="app-version" class="app-version" aria-label="App version" hidden></span>
                 </div>
                 <h1 id="overlay-heading">Connect an Android device</h1>
                 <p id="overlay-subtitle" class="overlay-subtitle">

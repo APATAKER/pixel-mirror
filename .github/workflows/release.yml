@@ -132,8 +132,22 @@ jobs:
 
       - if: steps.check.outputs.ready == 'true'
         name: Build Windows installers
+        shell: pwsh
         working-directory: desktop/src-tauri
-        run: cargo tauri build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            Write-Host "TAURI_SIGNING_PRIVATE_KEY is set; building signed updater artifacts."
+            cargo tauri build --config tauri.release.conf.json
+          } else {
+            Write-Host "::warning::TAURI_SIGNING_PRIVATE_KEY is not set; building unsigned installers without updater artifacts."
+            cargo tauri build
+          }
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
 
       - if: steps.check.outputs.ready == 'true'
         uses: actions/upload-artifact@v7
@@ -141,7 +155,9 @@ jobs:
           name: release-windows-installer
           path: |
             desktop/target/release/bundle/nsis/*.exe
+            desktop/target/release/bundle/nsis/*.sig
             desktop/target/release/bundle/msi/*.msi
+            desktop/target/release/bundle/msi/*.sig
             desktop/target/release/pixel-mirror-cli.exe
             desktop/target/release/pixel-mirror-mcp.exe
           if-no-files-found: warn
@@ -172,6 +188,52 @@ jobs:
             --repo "$GH_REPO" \
             --changelog CHANGELOG.md \
             --output release-notes.md
+
+      - name: Generate updater manifest (latest.json)
+        env:
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          mapfile -t NSIS_SIGS < <(find release-assets -type f -name '*.exe.sig' | sort)
+          mapfile -t MSI_SIGS < <(find release-assets -type f -name '*.msi.sig' | sort)
+          NSIS_SIG="${NSIS_SIGS[0]:-}"
+          MSI_SIG="${MSI_SIGS[0]:-}"
+
+          if [ -z "$NSIS_SIG" ] && [ -z "$MSI_SIG" ]; then
+            echo "::warning::No updater .sig files found under release-assets/; skipping latest.json generation."
+            exit 0
+          fi
+
+          ARGS=(
+            --version "$RELEASE_TAG"
+            --tag "$RELEASE_TAG"
+            --repo "$GH_REPO"
+            --notes-file release-notes.md
+            --output release-assets/latest.json
+          )
+
+          if [ -n "$NSIS_SIG" ]; then
+            NSIS_EXE="${NSIS_SIG%.sig}"
+            if [ ! -f "$NSIS_EXE" ]; then
+              echo "Matching NSIS installer not found for signature: $NSIS_SIG" >&2
+              exit 1
+            fi
+            ARGS+=(--nsis-exe "$NSIS_EXE" --nsis-sig "$NSIS_SIG")
+          fi
+
+          if [ -n "$MSI_SIG" ]; then
+            MSI_FILE="${MSI_SIG%.sig}"
+            if [ ! -f "$MSI_FILE" ]; then
+              echo "Matching MSI installer not found for signature: $MSI_SIG" >&2
+              exit 1
+            fi
+            ARGS+=(--msi "$MSI_FILE" --msi-sig "$MSI_SIG")
+          fi
+
+          python3 .github/scripts/generate-latest-json.py "${ARGS[@]}"
+          echo "Generated release-assets/latest.json:"
+          cat release-assets/latest.json
 
       - name: Create GitHub Release
         env:

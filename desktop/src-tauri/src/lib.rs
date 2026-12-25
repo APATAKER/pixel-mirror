@@ -1,7 +1,8 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod updater;
 mod window_capture;
 
 use pixel_mirror_api::{
@@ -23,6 +24,27 @@ struct AppState {
     rest_server: Arc<Mutex<Option<ServerHandle>>>,
     stream_server: Arc<Mutex<Option<StreamServerHandle>>>,
     shutting_down: Arc<AtomicBool>,
+    shutdown_done: Arc<AtomicBool>,
+    pending_update: Arc<Mutex<Option<tauri_plugin_updater::Update>>>,
+    installing_update: Arc<AtomicBool>,
+}
+
+async fn shutdown_services(
+    controller: Arc<CoreController>,
+    rest_server: Arc<Mutex<Option<ServerHandle>>>,
+    stream_server: Arc<Mutex<Option<StreamServerHandle>>>,
+    timeout: Duration,
+) {
+    let _ = tokio::time::timeout(timeout, async {
+        controller.shutdown().await;
+        if let Some(mut r) = rest_server.lock().await.take() {
+            r.shutdown();
+        }
+        if let Some(mut s) = stream_server.lock().await.take() {
+            s.shutdown();
+        }
+    })
+    .await;
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -224,6 +246,213 @@ async fn set_clipboard(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+async fn check_for_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<updater::UpdateInfo>, String> {
+    let updater = updater::build_updater(&app)?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| format!("Failed to check for updates: {e}"))?;
+
+    match update {
+        Some(update) => {
+            let info = updater::update_info_from_update(&update);
+            *state.pending_update.lock().await = Some(update);
+            Ok(Some(info))
+        }
+        None => {
+            *state.pending_update.lock().await = None;
+            Ok(None)
+        }
+    }
+}
+
+#[tauri::command]
+async fn install_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    if state.installing_update.swap(true, Ordering::SeqCst) {
+        return Err("An update installation is already in progress.".to_string());
+    }
+
+    struct InstallGuard(Arc<AtomicBool>);
+    impl Drop for InstallGuard {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    let _install_guard = InstallGuard(state.installing_update.clone());
+
+    let update = {
+        let cached = state.pending_update.lock().await.clone();
+        match cached {
+            Some(update) => update,
+            None => {
+                let updater = updater::build_updater(&app)?;
+                let checked = updater
+                    .check()
+                    .await
+                    .map_err(|e| format!("Failed to check for updates: {e}"))?;
+                let Some(found) = checked else {
+                    return Err("No update available to install.".to_string());
+                };
+                *state.pending_update.lock().await = Some(found.clone());
+                found
+            }
+        }
+    };
+
+    updater::emit_progress(
+        &app,
+        updater::UpdateProgressEvent {
+            stage: "downloading".to_string(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: None,
+            message: None,
+        },
+    );
+
+    let downloaded_bytes = AtomicU64::new(0);
+    let total_bytes = AtomicU64::new(0);
+    let has_total_bytes = AtomicBool::new(false);
+    let mut last_percent: Option<u8> = None;
+    let mut last_emitted_bytes: u64 = 0;
+    let mut emitted_chunk = false;
+
+    let download_result = update
+        .download(
+            |chunk_len, content_length| {
+                let downloaded = downloaded_bytes
+                    .fetch_add(chunk_len as u64, Ordering::Relaxed)
+                    .saturating_add(chunk_len as u64);
+                if let Some(len) = content_length {
+                    total_bytes.store(len, Ordering::Relaxed);
+                    has_total_bytes.store(true, Ordering::Relaxed);
+                }
+                let total = has_total_bytes
+                    .load(Ordering::Relaxed)
+                    .then(|| total_bytes.load(Ordering::Relaxed));
+                let percent = updater::compute_progress_percent(downloaded, total);
+                let should_emit = !emitted_chunk
+                    || percent != last_percent
+                    || downloaded.saturating_sub(last_emitted_bytes)
+                        >= updater::PROGRESS_EMIT_MIN_BYTES;
+
+                if should_emit {
+                    emitted_chunk = true;
+                    last_percent = percent;
+                    last_emitted_bytes = downloaded;
+                    updater::emit_progress(
+                        &app,
+                        updater::UpdateProgressEvent {
+                            stage: "downloading".to_string(),
+                            downloaded_bytes: downloaded,
+                            total_bytes: total,
+                            percent,
+                            message: None,
+                        },
+                    );
+                }
+            },
+            || {
+                let downloaded = downloaded_bytes.load(Ordering::Relaxed);
+                let total = has_total_bytes
+                    .load(Ordering::Relaxed)
+                    .then(|| total_bytes.load(Ordering::Relaxed));
+                let percent = updater::compute_progress_percent(downloaded, total).or(Some(100));
+                updater::emit_progress(
+                    &app,
+                    updater::UpdateProgressEvent {
+                        stage: "downloading".to_string(),
+                        downloaded_bytes: downloaded,
+                        total_bytes: total,
+                        percent,
+                        message: None,
+                    },
+                );
+            },
+        )
+        .await;
+
+    let final_downloaded = downloaded_bytes.load(Ordering::Relaxed);
+    let final_total = has_total_bytes
+        .load(Ordering::Relaxed)
+        .then(|| total_bytes.load(Ordering::Relaxed));
+
+    let bytes = match download_result {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            let msg = format!("Failed to download or verify update: {e}");
+            updater::emit_progress(
+                &app,
+                updater::UpdateProgressEvent {
+                    stage: "error".to_string(),
+                    downloaded_bytes: final_downloaded,
+                    total_bytes: final_total,
+                    percent: updater::compute_progress_percent(final_downloaded, final_total),
+                    message: Some(msg.clone()),
+                },
+            );
+            return Err(msg);
+        }
+    };
+
+    updater::emit_progress(
+        &app,
+        updater::UpdateProgressEvent {
+            stage: "installing".to_string(),
+            downloaded_bytes: final_downloaded,
+            total_bytes: final_total,
+            percent: Some(100),
+            message: None,
+        },
+    );
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    if !state.shutting_down.swap(true, Ordering::SeqCst) {
+        shutdown_services(
+            state.controller.clone(),
+            state.rest_server.clone(),
+            state.stream_server.clone(),
+            Duration::from_secs(3),
+        )
+        .await;
+        state.shutdown_done.store(true, Ordering::SeqCst);
+    }
+
+    if let Err(e) = update.install(&bytes) {
+        let msg = format!("Failed to launch update installer: {e}");
+        updater::emit_progress(
+            &app,
+            updater::UpdateProgressEvent {
+                stage: "error".to_string(),
+                downloaded_bytes: final_downloaded,
+                total_bytes: final_total,
+                percent: Some(100),
+                message: Some(msg.clone()),
+            },
+        );
+        return Err(msg);
+    }
+
+    #[cfg(not(windows))]
+    app.restart();
+
+    #[cfg(windows)]
+    Ok(())
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -233,6 +462,7 @@ pub fn run() {
         .init();
 
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let resource_dir = app.path().resource_dir().ok();
             let controller = CoreController::new(resource_dir)?;
@@ -284,6 +514,9 @@ pub fn run() {
                 rest_server: Arc::new(Mutex::new(rest_handle)),
                 stream_server: Arc::new(Mutex::new(Some(stream_handle))),
                 shutting_down: Arc::new(AtomicBool::new(false)),
+                shutdown_done: Arc::new(AtomicBool::new(false)),
+                pending_update: Arc::new(Mutex::new(None)),
+                installing_update: Arc::new(AtomicBool::new(false)),
             });
 
             Ok(())
@@ -305,63 +538,53 @@ pub fn run() {
             send_named_key,
             send_text,
             set_clipboard,
+            get_app_version,
+            check_for_update,
+            install_update,
         ]);
 
     let app = builder
         .build(tauri::generate_context!())
         .expect("error while building Pixel Mirror application");
 
-    let shutdown_done = Arc::new(AtomicBool::new(false));
     app.run(move |app_handle, event| match event {
         RunEvent::WindowEvent {
             label,
             event: WindowEvent::CloseRequested { api, .. },
             ..
         } if label == "main" => {
-            if shutdown_done.load(Ordering::SeqCst) {
+            let state = app_handle.state::<AppState>();
+            if state.shutdown_done.load(Ordering::SeqCst) {
                 return;
             }
-            let state = app_handle.state::<AppState>();
             if !state.shutting_down.swap(true, Ordering::SeqCst) {
                 api.prevent_close();
                 let ctrl = state.controller.clone();
                 let rest = state.rest_server.clone();
                 let stream = state.stream_server.clone();
                 let handle = app_handle.clone();
-                let flag = shutdown_done.clone();
+                let flag = state.shutdown_done.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = tokio::time::timeout(Duration::from_secs(3), async {
-                        ctrl.shutdown().await;
-                        if let Some(mut r) = rest.lock().await.take() {
-                            r.shutdown();
-                        }
-                        if let Some(mut s) = stream.lock().await.take() {
-                            s.shutdown();
-                        }
-                    })
-                    .await;
+                    shutdown_services(ctrl, rest, stream, Duration::from_secs(3)).await;
                     flag.store(true, Ordering::SeqCst);
                     handle.exit(0);
                 });
             }
         }
-        RunEvent::Exit if !shutdown_done.swap(true, Ordering::SeqCst) => {
+        RunEvent::Exit => {
             let state = app_handle.state::<AppState>();
-            let ctrl = state.controller.clone();
-            let rest = state.rest_server.clone();
-            let stream = state.stream_server.clone();
-            let _ = tauri::async_runtime::block_on(tokio::time::timeout(
-                Duration::from_secs(2),
-                async {
-                    ctrl.shutdown().await;
-                    if let Some(mut r) = rest.lock().await.take() {
-                        r.shutdown();
-                    }
-                    if let Some(mut s) = stream.lock().await.take() {
-                        s.shutdown();
-                    }
-                },
-            ));
+            if !state.shutting_down.swap(true, Ordering::SeqCst) {
+                let ctrl = state.controller.clone();
+                let rest = state.rest_server.clone();
+                let stream = state.stream_server.clone();
+                tauri::async_runtime::block_on(shutdown_services(
+                    ctrl,
+                    rest,
+                    stream,
+                    Duration::from_secs(2),
+                ));
+                state.shutdown_done.store(true, Ordering::SeqCst);
+            }
         }
         _ => {}
     });
