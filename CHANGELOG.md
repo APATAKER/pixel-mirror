@@ -8,6 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
+### Improvements
+- **Zero-copy video & audio streaming:** Reworked the Rust `scrcpy` frame pipeline and local WebSocket hub to share `bytes::Bytes` buffers directly instead of copying every frame twice, cutting CPU and memory churn during 60fps mirroring.
+- **Smoother off-thread audio playback:** Moved stereo PCM audio buffering into a dedicated CSP-safe `AudioWorklet` ring buffer (`pcm-worklet.js`) with low-latency drift clamping and automatic fallback to scheduled Web Audio playback.
+- **More responsive pointer & drag input:** Cached canvas viewport bounds across pointer moves (refreshing on resize and at gesture start) to eliminate per-move layout reads during mouse drags and scrolling.
+- **Leaner, faster Windows release builds:** Tuned the Cargo release profile (`opt-level = 3`, thin LTO, single codegen unit, symbol stripping) and dropped unused mobile library crate types (`staticlib`/`cdylib`) from the desktop build.
+
 ## [0.2.2] - 2026-12-25
 
 ### What's New
@@ -71,7 +79,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **First release of Pixel Mirror:** Windows 11 desktop mirroring app (Tauri v2 + Rust + `scrcpy-server` v5.1) with Native quality mode, local REST API, MCP server for AI assistants, command-line tool, and optional Android companion APK.
 - Automated build and release pipelines for the Windows installer and signed Android APK.
 
-[Unreleased]: https://github.com/APATAKER/pixel-mirror/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/APATAKER/pixel-mirror/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/APATAKER/pixel-mirror/compare/v0.2.2...v0.3.0
+[0.2.2]: https://github.com/APATAKER/pixel-mirror/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/APATAKER/pixel-mirror/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/APATAKER/pixel-mirror/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/APATAKER/pixel-mirror/compare/v0.1.1...v0.1.2
