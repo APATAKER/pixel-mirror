@@ -10,15 +10,18 @@ import sys
 from pathlib import Path
 
 SECTION_ORDER = [
-    "Features",
+    "What's New",
     "Bug Fixes",
     "Documentation",
-    "CI & Build",
-    "Maintenance",
-    "Other Changes",
+    "Build & Maintenance",
+    "Other Updates",
 ]
 
 LINK_DEF_RE = re.compile(r"^\[[^\]]+\]:\s+https?://")
+CONVENTIONAL_PREFIX_RE = re.compile(
+    r"^(?:feat|fix|docs|ci|build|chore|refactor|perf|style|test|revert)(?:\([^)]+\))?!?:\s*",
+    re.IGNORECASE,
+)
 
 
 def run_git(*args: str) -> str:
@@ -86,16 +89,23 @@ def find_previous_tag(tag: str) -> str | None:
 def classify_commit(subject: str) -> str:
     lower = subject.lower()
     if lower.startswith(("feat:", "feat(")):
-        return "Features"
+        return "What's New"
     if lower.startswith(("fix:", "fix(")):
         return "Bug Fixes"
     if lower.startswith(("docs:", "docs(")):
         return "Documentation"
-    if lower.startswith(("ci:", "ci(", "build:", "build(")):
-        return "CI & Build"
-    if lower.startswith(("chore:", "chore(", "refactor:", "refactor(", "test:", "test(")):
-        return "Maintenance"
-    return "Other Changes"
+    if lower.startswith(
+        ("ci:", "ci(", "build:", "build(", "chore:", "chore(", "refactor:", "refactor(", "test:", "test(")
+    ):
+        return "Build & Maintenance"
+    return "Other Updates"
+
+
+def humanize_subject(subject: str) -> str:
+    cleaned = CONVENTIONAL_PREFIX_RE.sub("", subject).strip()
+    if not cleaned:
+        return subject.strip()
+    return cleaned[0].upper() + cleaned[1:]
 
 
 def build_commit_fallback(tag: str, prev_tag: str | None) -> str:
@@ -112,7 +122,8 @@ def build_commit_fallback(tag: str, prev_tag: str | None) -> str:
             continue
         sha, subject = line.split("\t", 1)
         category = classify_commit(subject)
-        grouped[category].append(f"- {subject} ({sha})")
+        readable = humanize_subject(subject)
+        grouped[category].append(f"- {readable} ({sha})")
 
     parts: list[str] = []
     for section in SECTION_ORDER:
