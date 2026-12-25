@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-25
+
 ### What's New & Improved
 - **Live device status & Refresh button:** Replaced **Scan Wi-Fi** with a **Refresh** button that checks which phones are actually reachable right now (fast parallel TCP probes + 45-second mDNS cache expiry). Devices that disconnect or leave Wi-Fi now disappear instead of lingering on screen.
 - **Clearer device lists:** Every saved phone now shows an **Online** or **Offline** badge, the titlebar updates to match your phone's live status, saved phones are no longer duplicated under **Discovered Devices**, and stale offline ADB entries are hidden.
@@ -60,7 +62,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **First release of Pixel Mirror:** Windows 11 desktop mirroring app (Tauri v2 + Rust + `scrcpy-server` v5.1) with Native quality mode, local REST API, MCP server for AI assistants, command-line tool, and optional Android companion APK.
 - Automated build and release pipelines for the Windows installer and signed Android APK.
 
-[Unreleased]: https://github.com/APATAKER/pixel-mirror/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/APATAKER/pixel-mirror/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/APATAKER/pixel-mirror/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/APATAKER/pixel-mirror/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/APATAKER/pixel-mirror/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/APATAKER/pixel-mirror/compare/v0.1.0...v0.1.1
