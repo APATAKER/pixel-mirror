@@ -7,12 +7,15 @@ export interface VideoDimensions {
 
 export class AudioPlayer {
   private ctx: AudioContext | null = null;
+  private workletNode: AudioWorkletNode | null = null;
+  private workletState: "idle" | "loading" | "ready" | "fallback" = "idle";
   private enabled = false;
   private nextPlayTime = 0;
 
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (!enabled) {
+      this.clearWorklet();
       this.nextPlayTime = 0;
       if (this.ctx && this.ctx.state === "running") {
         void this.ctx.suspend();
@@ -34,6 +37,7 @@ export class AudioPlayer {
   }
 
   public reset(): void {
+    this.clearWorklet();
     this.nextPlayTime = 0;
     if (this.ctx && this.ctx.state === "running") {
       void this.ctx.suspend();
@@ -45,6 +49,18 @@ export class AudioPlayer {
     this.ensureContext();
     const ctx = this.ctx;
     if (!ctx || ctx.state !== "running") return;
+
+    if (this.workletState === "ready" && this.workletNode) {
+      const validByteLength = Math.floor(payload.byteLength / 4) * 4;
+      if (validByteLength <= 0) return;
+      const copy = new Uint8Array(validByteLength);
+      copy.set(payload.subarray(0, validByteLength));
+      this.workletNode.port.postMessage(
+        { type: "pcm", buffer: copy.buffer },
+        [copy.buffer]
+      );
+      return;
+    }
 
     const channels = 2;
     const sampleRate = 48000;
@@ -76,7 +92,44 @@ export class AudioPlayer {
 
   private ensureContext(): void {
     if (!this.ctx) {
-      this.ctx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
+      const ctx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
+      this.ctx = ctx;
+      void this.initWorklet(ctx);
+    }
+  }
+
+  private async initWorklet(ctx: AudioContext): Promise<void> {
+    if (!ctx.audioWorklet || typeof AudioWorkletNode === "undefined") {
+      if (this.ctx === ctx) {
+        this.workletState = "fallback";
+      }
+      return;
+    }
+
+    this.workletState = "loading";
+    try {
+      const workletUrl = new URL("./pcm-worklet.js", window.location.href).href;
+      await ctx.audioWorklet.addModule(workletUrl);
+      if (this.ctx !== ctx) return;
+
+      const node = new AudioWorkletNode(ctx, "pcm-ring-processor", {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+      });
+      node.connect(ctx.destination);
+      this.workletNode = node;
+      this.workletState = "ready";
+    } catch {
+      if (this.ctx === ctx) {
+        this.workletState = "fallback";
+      }
+    }
+  }
+
+  private clearWorklet(): void {
+    if (this.workletNode) {
+      this.workletNode.port.postMessage({ type: "clear" });
     }
   }
 }

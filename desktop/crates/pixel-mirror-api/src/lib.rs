@@ -204,8 +204,7 @@ async fn handle_ws_client(socket: WebSocket, controller: Arc<CoreController>) {
     let (replay, mut rx) = controller.stream_hub().subscribe_with_replay();
 
     for frame in replay {
-        let bytes = bytes::Bytes::copy_from_slice(&frame);
-        if sender.send(Message::Binary(bytes)).await.is_err() {
+        if sender.send(Message::Binary(frame)).await.is_err() {
             return;
         }
     }
@@ -215,8 +214,7 @@ async fn handle_ws_client(socket: WebSocket, controller: Arc<CoreController>) {
             recv_res = rx.recv() => {
                 match recv_res {
                     Ok(frame) => {
-                        let bytes = bytes::Bytes::copy_from_slice(&frame);
-                        if sender.send(Message::Binary(bytes)).await.is_err() {
+                        if sender.send(Message::Binary(frame)).await.is_err() {
                             break;
                         }
                     }

@@ -10,4 +10,4 @@ pub use control::{
     KEYCODE_POWER, KEYCODE_RECENTS, KEYCODE_VOLUME_DOWN, KEYCODE_VOLUME_UP,
     POINTER_ID_GENERIC_FINGER, POINTER_ID_MOUSE, POINTER_ID_VIRTUAL_FINGER,
 };
-pub use session::{ScrcpySession, SessionStartConfig, StatusEvent, StreamHub};
+pub use session::{ScrcpySession, SessionStartConfig, SharedFrame, StatusEvent, StreamHub};

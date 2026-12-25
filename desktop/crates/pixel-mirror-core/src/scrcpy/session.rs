@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
+use bytes::{Bytes, BytesMut};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
@@ -18,8 +19,9 @@ use crate::scrcpy::control::{
     DEVICE_MSG_TYPE_UHID_OUTPUT,
 };
 use crate::types::{
-    encode_stream_frame, Orientation, StreamSettings, VideoMetaPayload, FRAME_FLAG_CONFIG,
-    FRAME_FLAG_KEYFRAME, STREAM_TYPE_AUDIO, STREAM_TYPE_META, STREAM_TYPE_VIDEO,
+    encode_stream_frame, write_stream_frame_header, Orientation, StreamSettings, VideoMetaPayload,
+    FRAME_FLAG_CONFIG, FRAME_FLAG_KEYFRAME, STREAM_FRAME_HEADER_LEN, STREAM_TYPE_AUDIO,
+    STREAM_TYPE_META, STREAM_TYPE_VIDEO,
 };
 
 const PACKET_FLAG_SESSION: u64 = 1u64 << 63;
@@ -109,7 +111,7 @@ pub fn detect_oem_stderr_warning(line: &str) -> Option<&'static str> {
     None
 }
 
-pub type SharedFrame = Arc<Vec<u8>>;
+pub type SharedFrame = Bytes;
 pub type StreamReplay = (Vec<SharedFrame>, broadcast::Receiver<SharedFrame>);
 
 #[derive(Default)]
@@ -140,39 +142,39 @@ impl StreamHub {
         }
     }
 
-    pub fn publish(&self, frame: Vec<u8>) {
+    pub fn publish(&self, frame: impl Into<SharedFrame>) {
+        let frame: SharedFrame = frame.into();
         if frame.is_empty() {
             return;
         }
         let stream_type = frame[0];
         let flags = *frame.get(1).unwrap_or(&0);
-        let arc = Arc::new(frame);
 
         if let Ok(mut cache) = self.cache.lock() {
             match stream_type {
                 STREAM_TYPE_META => {
-                    cache.last_meta_frame = Some(arc.clone());
+                    cache.last_meta_frame = Some(frame.clone());
                 }
                 STREAM_TYPE_VIDEO => {
                     if (flags & FRAME_FLAG_CONFIG) != 0 {
-                        cache.last_config_frame = Some(arc.clone());
+                        cache.last_config_frame = Some(frame.clone());
                     } else if (flags & FRAME_FLAG_KEYFRAME) != 0 {
                         cache.current_gop.clear();
-                        cache.total_gop_bytes = arc.len();
-                        cache.current_gop.push(arc.clone());
+                        cache.total_gop_bytes = frame.len();
+                        cache.current_gop.push(frame.clone());
                     } else if !cache.current_gop.is_empty()
                         && cache.current_gop.len() < MAX_GOP_FRAMES
-                        && cache.total_gop_bytes + arc.len() <= MAX_GOP_BYTES
+                        && cache.total_gop_bytes + frame.len() <= MAX_GOP_BYTES
                     {
-                        cache.total_gop_bytes += arc.len();
-                        cache.current_gop.push(arc.clone());
+                        cache.total_gop_bytes += frame.len();
+                        cache.current_gop.push(frame.clone());
                     }
                 }
                 _ => {}
             }
         }
 
-        let _ = self.broadcast_tx.send(arc);
+        let _ = self.broadcast_tx.send(frame);
     }
 
     pub fn subscribe_with_replay(&self) -> StreamReplay {
@@ -610,14 +612,17 @@ async fn run_video_reader(
             return Some(format!("invalid video packet size: {size}"));
         }
 
-        let mut payload = vec![0u8; size];
-        if let Err(e) = stream.read_exact(&mut payload).await {
+        let mut frame_buf = BytesMut::zeroed(STREAM_FRAME_HEADER_LEN + size);
+        if let Err(e) = stream
+            .read_exact(&mut frame_buf[STREAM_FRAME_HEADER_LEN..])
+            .await
+        {
             debug!("scrcpy video payload read failed: {e}");
             return Some(format!("video stream closed: {e}"));
         }
 
         if is_config {
-            if let Some(sps) = h264::parse_sps_from_annex_b(&payload) {
+            if let Some(sps) = h264::parse_sps_from_annex_b(&frame_buf[STREAM_FRAME_HEADER_LEN..]) {
                 let codec = sps.codec_string();
                 let dims_changed = sps.width != current_width || sps.height != current_height;
                 let codec_changed = latest_codec.as_deref() != Some(&codec);
@@ -650,20 +655,22 @@ async fn run_video_reader(
                 }
             }
 
-            stream_hub.publish(encode_stream_frame(
+            write_stream_frame_header(
+                &mut frame_buf[..STREAM_FRAME_HEADER_LEN],
                 STREAM_TYPE_VIDEO,
                 FRAME_FLAG_CONFIG,
                 0,
-                &payload,
-            ));
+            );
+            stream_hub.publish(frame_buf.freeze());
         } else {
             let flags = if is_keyframe { FRAME_FLAG_KEYFRAME } else { 0 };
-            stream_hub.publish(encode_stream_frame(
+            write_stream_frame_header(
+                &mut frame_buf[..STREAM_FRAME_HEADER_LEN],
                 STREAM_TYPE_VIDEO,
                 flags,
                 pts_us,
-                &payload,
-            ));
+            );
+            stream_hub.publish(frame_buf.freeze());
         }
     }
 }
@@ -697,14 +704,24 @@ async fn run_audio_reader(mut stream: TcpStream, stream_hub: Arc<StreamHub>) {
         if size == 0 || size > MAX_MEDIA_PACKET_BYTES {
             break;
         }
-        let mut payload = vec![0u8; size];
-        if stream.read_exact(&mut payload).await.is_err() {
+        let mut frame_buf = BytesMut::zeroed(STREAM_FRAME_HEADER_LEN + size);
+        if stream
+            .read_exact(&mut frame_buf[STREAM_FRAME_HEADER_LEN..])
+            .await
+            .is_err()
+        {
             break;
         }
         if is_config {
             continue;
         }
-        stream_hub.publish(encode_stream_frame(STREAM_TYPE_AUDIO, 0, pts_us, &payload));
+        write_stream_frame_header(
+            &mut frame_buf[..STREAM_FRAME_HEADER_LEN],
+            STREAM_TYPE_AUDIO,
+            0,
+            pts_us,
+        );
+        stream_hub.publish(frame_buf.freeze());
     }
 }
 
@@ -857,5 +874,46 @@ mod tests {
         assert!(msg.unwrap().contains("Auto Blocker"));
         assert!(msg.unwrap().contains("USB debugging (Security settings)"));
         assert!(detect_oem_stderr_warning("INFO: Device: [samsung] samsung SM-S938B").is_none());
+    }
+
+    #[test]
+    fn stream_hub_replays_meta_config_and_gop_zero_copy() {
+        let hub = StreamHub::new();
+        let meta = encode_stream_frame(STREAM_TYPE_META, 0, 0, br#"{"width":1080}"#);
+        let config =
+            encode_stream_frame(STREAM_TYPE_VIDEO, FRAME_FLAG_CONFIG, 0, &[0x00, 0x01, 0x67]);
+        let keyframe1 =
+            encode_stream_frame(STREAM_TYPE_VIDEO, FRAME_FLAG_KEYFRAME, 100, &[0x65, 0x01]);
+        let delta1 = encode_stream_frame(STREAM_TYPE_VIDEO, 0, 200, &[0x41, 0x02]);
+
+        hub.publish(meta.clone());
+        hub.publish(config.clone());
+        hub.publish(keyframe1.clone());
+        hub.publish(delta1.clone());
+
+        let (replay, _rx) = hub.subscribe_with_replay();
+        assert_eq!(replay.len(), 4);
+        assert_eq!(replay[0].as_ptr(), meta.as_ptr());
+        assert_eq!(replay[1].as_ptr(), config.as_ptr());
+        assert_eq!(replay[2].as_ptr(), keyframe1.as_ptr());
+        assert_eq!(replay[3].as_ptr(), delta1.as_ptr());
+        assert_eq!(replay[0], meta);
+        assert_eq!(replay[1], config);
+        assert_eq!(replay[2], keyframe1);
+        assert_eq!(replay[3], delta1);
+
+        let keyframe2 =
+            encode_stream_frame(STREAM_TYPE_VIDEO, FRAME_FLAG_KEYFRAME, 300, &[0x65, 0x02]);
+        hub.publish(keyframe2.clone());
+
+        let (replay2, _rx2) = hub.subscribe_with_replay();
+        assert_eq!(replay2.len(), 3);
+        assert_eq!(replay2[0].as_ptr(), meta.as_ptr());
+        assert_eq!(replay2[1].as_ptr(), config.as_ptr());
+        assert_eq!(replay2[2].as_ptr(), keyframe2.as_ptr());
+
+        hub.clear_cache();
+        let (replay3, _rx3) = hub.subscribe_with_replay();
+        assert!(replay3.is_empty());
     }
 }

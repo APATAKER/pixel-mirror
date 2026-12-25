@@ -1,3 +1,4 @@
+use bytes::{Bytes, BytesMut};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,15 +302,29 @@ pub const STREAM_TYPE_META: u8 = 0x03;
 pub const FRAME_FLAG_KEYFRAME: u8 = 0x01;
 pub const FRAME_FLAG_CONFIG: u8 = 0x02;
 
+pub const STREAM_FRAME_HEADER_LEN: usize = 13;
+
+/// Writes the 13-byte big-endian binary stream frame header defined in docs/PROTOCOL.md.
+pub fn write_stream_frame_header(dst: &mut [u8], stream_type: u8, flags: u8, pts_us: u64) {
+    debug_assert!(dst.len() >= STREAM_FRAME_HEADER_LEN);
+    dst[0] = stream_type;
+    dst[1] = flags;
+    dst[2..10].copy_from_slice(&pts_us.to_be_bytes());
+    dst[10..13].fill(0);
+}
+
 /// Encodes a binary stream frame with the 13-byte big-endian header defined in docs/PROTOCOL.md.
-pub fn encode_stream_frame(stream_type: u8, flags: u8, pts_us: u64, payload: &[u8]) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(13 + payload.len());
-    buf.push(stream_type);
-    buf.push(flags);
-    buf.extend_from_slice(&pts_us.to_be_bytes());
-    buf.extend_from_slice(&[0u8; 3]);
+pub fn encode_stream_frame(stream_type: u8, flags: u8, pts_us: u64, payload: &[u8]) -> Bytes {
+    let mut buf = BytesMut::with_capacity(STREAM_FRAME_HEADER_LEN + payload.len());
+    buf.resize(STREAM_FRAME_HEADER_LEN, 0);
+    write_stream_frame_header(
+        &mut buf[..STREAM_FRAME_HEADER_LEN],
+        stream_type,
+        flags,
+        pts_us,
+    );
     buf.extend_from_slice(payload);
-    buf
+    buf.freeze()
 }
 
 fn default_true() -> bool {
@@ -349,6 +364,25 @@ mod tests {
         );
         assert_eq!(&frame[10..13], &[0x00, 0x00, 0x00]);
         assert_eq!(&frame[13..15], &[0xAA, 0xBB]);
+    }
+
+    #[test]
+    fn writes_stream_frame_header_into_existing_slice() {
+        let mut buf = [0xFFu8; STREAM_FRAME_HEADER_LEN + 2];
+        write_stream_frame_header(
+            &mut buf[..STREAM_FRAME_HEADER_LEN],
+            STREAM_TYPE_AUDIO,
+            FRAME_FLAG_CONFIG,
+            0x1122_3344_5566_7788,
+        );
+        assert_eq!(buf[0], STREAM_TYPE_AUDIO);
+        assert_eq!(buf[1], FRAME_FLAG_CONFIG);
+        assert_eq!(
+            &buf[2..10],
+            &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]
+        );
+        assert_eq!(&buf[10..13], &[0x00, 0x00, 0x00]);
+        assert_eq!(&buf[13..15], &[0xFF, 0xFF]);
     }
 
     #[test]

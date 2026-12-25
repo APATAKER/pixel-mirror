@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { AudioPlayer } from "./audioPlayer";
+import { mapClientPointToDevice, RectCache, type RectLike } from "./inputMapping";
 
 const ACTION_DOWN = 0;
 const ACTION_UP = 1;
@@ -24,6 +25,7 @@ const KEYCODE_MAP: Record<string, string> = {
 export class InputHandler {
   private readonly canvas: HTMLCanvasElement;
   private readonly audioPlayer: AudioPlayer;
+  private readonly rectCache: RectCache;
   private deviceWidth = 1080;
   private deviceHeight = 2424;
   private connected = false;
@@ -34,6 +36,7 @@ export class InputHandler {
   constructor(canvas: HTMLCanvasElement, audioPlayer: AudioPlayer) {
     this.canvas = canvas;
     this.audioPlayer = audioPlayer;
+    this.rectCache = new RectCache(() => this.canvas.getBoundingClientRect());
     this.bind();
   }
 
@@ -41,6 +44,7 @@ export class InputHandler {
     this.connected = connected;
     if (width && width > 0) this.deviceWidth = width;
     if (height && height > 0) this.deviceHeight = height;
+    this.rectCache.invalidate();
     if (!connected) {
       this.activePointerId = null;
       this.lastMoveX = -1;
@@ -49,6 +53,15 @@ export class InputHandler {
   }
 
   private bind(): void {
+    window.addEventListener("resize", () => this.rectCache.invalidate());
+    if (typeof ResizeObserver !== "undefined") {
+      const resizeObserver = new ResizeObserver(() => this.rectCache.invalidate());
+      resizeObserver.observe(this.canvas);
+      if (this.canvas.parentElement) {
+        resizeObserver.observe(this.canvas.parentElement);
+      }
+    }
+
     this.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
     this.canvas.addEventListener("pointerdown", (e) => {
@@ -62,7 +75,7 @@ export class InputHandler {
       }
       if (e.button !== 0) return;
 
-      const pt = this.mapCoords(e.clientX, e.clientY);
+      const pt = this.mapCoords(e.clientX, e.clientY, this.rectCache.refresh());
       if (!pt) return;
 
       this.activePointerId = e.pointerId;
@@ -87,7 +100,7 @@ export class InputHandler {
 
     this.canvas.addEventListener("pointermove", (e) => {
       if (!this.connected || this.activePointerId !== e.pointerId) return;
-      const pt = this.mapCoords(e.clientX, e.clientY);
+      const pt = this.mapCoords(e.clientX, e.clientY, this.rectCache.get());
       if (!pt) return;
       if (pt.x === this.lastMoveX && pt.y === this.lastMoveY) return;
       this.lastMoveX = pt.x;
@@ -106,7 +119,7 @@ export class InputHandler {
 
     const handlePointerEnd = (e: PointerEvent) => {
       if (!this.connected || this.activePointerId !== e.pointerId) return;
-      const pt = this.mapCoords(e.clientX, e.clientY) ?? {
+      const pt = this.mapCoords(e.clientX, e.clientY, this.rectCache.get()) ?? {
         x: Math.max(0, this.lastMoveX),
         y: Math.max(0, this.lastMoveY),
       };
@@ -131,7 +144,7 @@ export class InputHandler {
       (e) => {
         if (!this.connected) return;
         e.preventDefault();
-        const pt = this.mapCoords(e.clientX, e.clientY);
+        const pt = this.mapCoords(e.clientX, e.clientY, this.rectCache.get());
         if (!pt) return;
 
         if (e.ctrlKey) {
@@ -194,36 +207,12 @@ export class InputHandler {
     });
   }
 
-  private mapCoords(clientX: number, clientY: number): { x: number; y: number } | null {
-    const rect = this.canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-
-    // Account for object-fit: contain inside canvas element
-    const videoAspect = this.deviceWidth / this.deviceHeight;
-    const boxAspect = rect.width / rect.height;
-
-    let renderW = rect.width;
-    let renderH = rect.height;
-    let offsetX = 0;
-    let offsetY = 0;
-
-    if (boxAspect > videoAspect) {
-      renderW = rect.height * videoAspect;
-      offsetX = (rect.width - renderW) / 2;
-    } else {
-      renderH = rect.width / videoAspect;
-      offsetY = (rect.height - renderH) / 2;
-    }
-
-    const relX = (clientX - rect.left - offsetX) / renderW;
-    const relY = (clientY - rect.top - offsetY) / renderH;
-    const clampedX = Math.max(0, Math.min(1, relX));
-    const clampedY = Math.max(0, Math.min(1, relY));
-
-    return {
-      x: Math.min(this.deviceWidth - 1, Math.round(clampedX * this.deviceWidth)),
-      y: Math.min(this.deviceHeight - 1, Math.round(clampedY * this.deviceHeight)),
-    };
+  private mapCoords(
+    clientX: number,
+    clientY: number,
+    rect: RectLike
+  ): { x: number; y: number } | null {
+    return mapClientPointToDevice(clientX, clientY, rect, this.deviceWidth, this.deviceHeight);
   }
 }
 
