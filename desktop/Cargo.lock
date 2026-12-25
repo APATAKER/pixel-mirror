@@ -2557,7 +2557,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pixel-mirror"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "pixel-mirror-api",
@@ -2575,7 +2575,7 @@ dependencies = [
 
 [[package]]
 name = "pixel-mirror-api"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2593,7 +2593,7 @@ dependencies = [
 
 [[package]]
 name = "pixel-mirror-cli"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2604,7 +2604,7 @@ dependencies = [
 
 [[package]]
 name = "pixel-mirror-core"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2622,7 +2622,7 @@ dependencies = [
 
 [[package]]
 name = "pixel-mirror-mcp"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

@@ -8,6 +8,8 @@ When a release tag (`v*`) is pushed, GitHub Actions automatically extracts the m
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
 ### Added
 - **Multi-device saved profiles:** Store multiple paired Android devices in most-recently-used order (`paired_devices` in config and `GET /v1/status`) while keeping legacy `paired_device` synced for backwards compatibility.
 - **Device Switcher & Saved Devices UI:** Added a **Disconnect & Switch Device** button to the floating toolbar and a **Saved Devices** list on the connect screen with live Online badges and per-device **Connect** / **Forget** actions.
@@ -51,7 +53,8 @@ When a release tag (`v*`) is pushed, GitHub Actions automatically extracts the m
 - Initial release of the **Pixel Mirror** monorepo (Windows 11 Tauri v2 + Rust desktop app, `scrcpy-server` v5.1 integration, Native quality preset, local REST API, MCP server, CLI, and Android Companion APK).
 - Signed release APK and Windows installer CI/CD pipelines.
 
-[Unreleased]: https://github.com/APATAKER/pixel-mirror/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/APATAKER/pixel-mirror/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/APATAKER/pixel-mirror/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/APATAKER/pixel-mirror/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/APATAKER/pixel-mirror/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/APATAKER/pixel-mirror/releases/tag/v0.1.0
