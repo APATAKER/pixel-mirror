@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-25
+
+### What's New
+- **In-app self-updates:** Pixel Mirror now checks GitHub Releases quietly on launch (plus a manual **Check for updates** button in the titlebar) and shows a compact **Update** pill with live download progress when a newer version ships. Updates are cryptographically verified (Ed25519 signatures via `tauri-plugin-updater` and `latest.json`), gracefully stop the active session and bundled `adb.exe`, install passively in place without losing saved devices or settings (`%APPDATA%\PixelMirror`), and relaunch automatically—never forcing a restart while mirroring.
+- **Opt-in configuration cleanup on uninstall:** Both the NSIS (`.exe`) and MSI (`.msi`) uninstallers now include an unchecked-by-default option to delete saved devices, settings (`%APPDATA%\PixelMirror`), and WebView2 app data when you want a completely fresh reset (also supported silently via `/DELETEAPPDATA` for NSIS and `DELETE_APP_DATA=1` for MSI).
+
+### Bug Fixes
+- **Clean uninstalls and upgrades without locked ADB files:** Closing Pixel Mirror now shuts down its own bundled `adb.exe` server (without touching any external Android SDK ADB), and both NSIS and MSI installers/uninstallers stop running Pixel Mirror and bundled ADB processes before replacing or deleting files.
+
 ## [0.2.1] - 2026-12-25
 
 ### What's New & Improved
