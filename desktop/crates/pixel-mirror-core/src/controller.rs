@@ -136,7 +136,18 @@ impl CoreController {
     }
 
     pub async fn discover(&self, wait_ms: u64) -> DiscoveryResult {
-        let mut res = self.mdns.discover(&self.adb, wait_ms).await;
+        self.discover_with_refresh(wait_ms, false).await
+    }
+
+    pub async fn discover_with_refresh(
+        &self,
+        wait_ms: u64,
+        force_refresh: bool,
+    ) -> DiscoveryResult {
+        let mut res = self
+            .mdns
+            .discover_with_options(&self.adb, wait_ms, true, force_refresh)
+            .await;
         let paired_devices = {
             let guard = self.state.read().await;
             guard.config.paired_devices.clone()
@@ -409,6 +420,7 @@ impl CoreController {
                             break;
                         }
                         if guard.connection_state == ConnectionState::Connected {
+                            let dropped_serial = guard.device.as_ref().map(|d| d.serial.clone());
                             guard.connection_state = ConnectionState::Disconnected;
                             guard.device = None;
                             guard.session = None;
@@ -417,6 +429,15 @@ impl CoreController {
                                 guard.last_error = Some(r);
                             }
                             drop(guard);
+                            if let Some(serial) = dropped_serial {
+                                let (h, p) = parse_host_port_from_serial(&serial);
+                                if !h.is_empty() && p > 0 {
+                                    ctrl.mdns.evict_endpoint(&h, p);
+                                    let _ = ctrl.adb.disconnect(&serial).await;
+                                } else if serial.contains(':') {
+                                    let _ = ctrl.adb.disconnect(&serial).await;
+                                }
+                            }
                             ctrl.emit_status().await;
                         }
                         break;

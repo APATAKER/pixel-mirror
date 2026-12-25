@@ -323,7 +323,7 @@ pub fn classify_connect_failure(addr: &str, adb_output: &str, tcp_open: bool) ->
 
     if tcp_open && !refused_or_timeout {
         return format!(
-            "Pairing required: Device at {addr} rejected this PC's certificate (forgotten or not yet paired). Tap \"Pair device with pairing code\" in Wireless Debugging on your Android device, then click Scan Wi-Fi to re-pair."
+            "Pairing required: Device at {addr} rejected this PC's certificate (forgotten or not yet paired). Tap \"Pair device with pairing code\" in Wireless Debugging on your Android device, then click Refresh to re-pair."
         );
     }
     format!("adb connect {addr} failed: {adb_output}")
@@ -601,6 +601,7 @@ studio-998877\t_adb-tls-pairing._tcp\t192.168.1.42:37123
         );
         assert!(rejected.contains("Pairing required"));
         assert!(rejected.contains("Pair device with pairing code"));
+        assert!(rejected.contains("click Refresh to re-pair"));
 
         let refused = classify_connect_failure(
             "192.168.1.8:41079",

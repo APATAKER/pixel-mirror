@@ -47,8 +47,14 @@
                 <div id="error-banner" class="error-banner" hidden></div>
 
                 <div class="action-row">
-                  <button id="btn-scan" class="btn btn-secondary">Scan Wi-Fi</button>
-                  <button id="btn-auto-connect" class="btn btn-primary">Auto-Connect</button>
+                  <button id="btn-scan" class="btn btn-secondary btn-refresh" title="Refresh device status and scan Wi-Fi">
+                    <svg class="refresh-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                      <polyline points="21 3 21 9 15 9" />
+                    </svg>
+                    <span id="btn-scan-label">Refresh</span>
+                  </button>
+                  <button id="btn-auto-connect" class="btn btn-primary" title="Connect to the first reachable saved or discovered device">Auto-Connect</button>
                 </div>
 
                 <section id="saved-section" class="discovery-section" hidden>

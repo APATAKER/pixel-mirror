@@ -46,10 +46,14 @@ async fn get_stream_info(state: tauri::State<'_, AppState>) -> Result<StreamInfo
 async fn discover_devices(
     state: tauri::State<'_, AppState>,
     wait_ms: Option<u64>,
+    force_refresh: Option<bool>,
 ) -> Result<DiscoveryResult, String> {
     Ok(state
         .controller
-        .discover(wait_ms.unwrap_or(900).min(5000))
+        .discover_with_refresh(
+            wait_ms.unwrap_or(900).min(5000),
+            force_refresh.unwrap_or(false),
+        )
         .await)
 }
 

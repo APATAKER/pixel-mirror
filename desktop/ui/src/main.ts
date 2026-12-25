@@ -88,6 +88,7 @@ const canvas = document.getElementById("mirror-canvas") as HTMLCanvasElement;
 const btnMinimize = document.getElementById("btn-minimize") as HTMLButtonElement;
 const btnClose = document.getElementById("btn-close") as HTMLButtonElement;
 const btnScan = document.getElementById("btn-scan") as HTMLButtonElement;
+const btnScanLabel = document.getElementById("btn-scan-label") as HTMLSpanElement;
 const btnAutoConnect = document.getElementById("btn-auto-connect") as HTMLButtonElement;
 const manualPairDetails = document.getElementById("manual-pair-details") as HTMLDetailsElement;
 const manualPairForm = document.getElementById("manual-pair-form") as HTMLFormElement;
@@ -109,11 +110,15 @@ const audioPlayer = new AudioPlayer();
 const inputHandler = new InputHandler(canvas, audioPlayer);
 
 let currentStatus: StatusResponse | null = null;
+let previousState: StatusResponse["state"] | null = null;
 let lastDiscovery: DiscoveryResult | null = null;
 let lastLayoutKey: string | null = null;
 let dismissedWarning: string | null = null;
 let currentFps = 0;
 let discoveryInFlight = false;
+let pendingDiscovery: { silent: boolean; forceRefresh: boolean } | null = null;
+let discoveryLoopPromise: Promise<void> | null = null;
+let discoveryEpoch = 0;
 let autoScanTimer: number | null = null;
 let lastPairingSignature = "";
 
@@ -191,31 +196,85 @@ function getSavedDevices(status: StatusResponse | null): PairedDevice[] {
   return status.paired_device ? [status.paired_device] : [];
 }
 
+function normalizeHost(host: string): string {
+  return host.trim().replace(/^\[|\]$/g, "");
+}
+
+function formatEndpoint(host: string, port: number): string {
+  const clean = normalizeHost(host);
+  return clean.includes(":") ? `[${clean}]:${port}` : `${clean}:${port}`;
+}
+
+function extractHostFromSerial(serial: string): string {
+  const idx = serial.lastIndexOf(":");
+  if (idx <= 0) return "";
+  return normalizeHost(serial.slice(0, idx));
+}
+
 function matchesSavedDevice(svc: DiscoveredService, dev: PairedDevice): boolean {
   if (dev.mdns_instance_prefix && svc.instance_name.startsWith(dev.mdns_instance_prefix)) {
     return true;
   }
-  return Boolean(dev.last_host) && svc.host === dev.last_host;
+  const savedHost = normalizeHost(dev.last_host || "");
+  return Boolean(savedHost) && normalizeHost(svc.host) === savedHost;
+}
+
+function matchesSavedAdbDevice(
+  adb: DiscoveryResult["adb_devices"][number],
+  dev: PairedDevice
+): boolean {
+  if (adb.serial === dev.serial_id) return true;
+  if (dev.mdns_instance_prefix && adb.serial.startsWith(dev.mdns_instance_prefix)) {
+    return true;
+  }
+  const savedHost = normalizeHost(dev.last_host || "");
+  if (savedHost) {
+    const host = extractHostFromSerial(adb.serial);
+    if (host && host === savedHost) return true;
+  }
+  return false;
 }
 
 function findLiveEndpointForSaved(dev: PairedDevice): string | null {
   if (!lastDiscovery) return null;
   const svc = lastDiscovery.connect_services.find((s) => matchesSavedDevice(s, dev));
   if (svc) {
-    return `${svc.host}:${svc.port}`;
+    return formatEndpoint(svc.host, svc.port);
   }
-  const adb = lastDiscovery.adb_devices.find((d) => {
-    if (d.state !== "device") return false;
-    if (d.serial === dev.serial_id) return true;
-    if (dev.mdns_instance_prefix && d.serial.startsWith(dev.mdns_instance_prefix)) return true;
-    if (dev.last_host) {
-      const idx = d.serial.lastIndexOf(":");
-      const host = idx > 0 ? d.serial.slice(0, idx).replace(/^\[|\]$/g, "") : "";
-      return host === dev.last_host;
-    }
-    return false;
-  });
+  const adb = lastDiscovery.adb_devices.find(
+    (d) => d.state === "device" && matchesSavedAdbDevice(d, dev)
+  );
   return adb ? adb.serial : null;
+}
+
+function updateDisconnectedTitle(): void {
+  if (!currentStatus) return;
+  if (currentStatus.state === "connected" || currentStatus.state === "connecting") {
+    return;
+  }
+  const saved = getSavedDevices(currentStatus);
+  if (saved.length === 1) {
+    const isOnline = Boolean(findLiveEndpointForSaved(saved[0]));
+    deviceTitle.textContent = `${saved[0].name} (${isOnline ? "Online" : "Offline"})`;
+  } else {
+    deviceTitle.textContent = "Pixel Mirror";
+  }
+}
+
+function clearDiscoveryState(): void {
+  lastDiscovery = null;
+  discoveryEpoch += 1;
+  lastPairingSignature = "";
+  connectList.innerHTML = "";
+  connectSection.hidden = true;
+  pairingList.innerHTML = "";
+  pairingSection.hidden = true;
+}
+
+function setRefreshButtonBusy(busy: boolean): void {
+  btnScan.disabled = busy;
+  btnScan.classList.toggle("is-spinning", busy);
+  btnScanLabel.textContent = busy ? "Refreshing…" : "Refresh";
 }
 
 function renderSavedDevices(): void {
@@ -239,13 +298,10 @@ function renderSavedDevices(): void {
     const name = document.createElement("div");
     name.className = "device-name";
     name.textContent = dev.name;
-    nameRow.append(name);
-    if (liveEndpoint) {
-      const badge = document.createElement("span");
-      badge.className = "online-badge";
-      badge.textContent = "Online";
-      nameRow.append(badge);
-    }
+    const badge = document.createElement("span");
+    badge.className = liveEndpoint ? "online-badge" : "offline-badge";
+    badge.textContent = liveEndpoint ? "Online" : "Offline";
+    nameRow.append(name, badge);
 
     const ep = document.createElement("div");
     ep.className = "device-ep";
@@ -253,7 +309,7 @@ function renderSavedDevices(): void {
     if (liveEndpoint) {
       details.push(liveEndpoint);
     } else if (dev.last_host && dev.last_port > 0) {
-      details.push(`${dev.last_host}:${dev.last_port}`);
+      details.push(formatEndpoint(dev.last_host, dev.last_port));
     } else {
       details.push(dev.serial_id);
     }
@@ -280,7 +336,7 @@ function renderSavedDevices(): void {
           serialId: dev.serial_id,
         });
         renderStatus(st);
-        await runDiscovery();
+        await runDiscovery(true, true);
       } catch (err) {
         errorBanner.hidden = false;
         errorBanner.textContent = String(err);
@@ -297,8 +353,18 @@ function renderSavedDevices(): void {
 }
 
 function renderStatus(status: StatusResponse): void {
+  const prevState = previousState;
+  previousState = status.state;
   currentStatus = status;
   const saved = getSavedDevices(status);
+
+  const droppedFromConnected =
+    prevState === "connected" &&
+    (status.state === "disconnected" || status.state === "error");
+
+  if (droppedFromConnected) {
+    clearDiscoveryState();
+  }
 
   statusDot.className = `status-dot status-${status.state}`;
   tbPreset.value = status.stream.preset;
@@ -345,17 +411,17 @@ function renderStatus(status: StatusResponse): void {
       overlaySubtitle.textContent =
         "Starting secure scrcpy stream over Wireless Debugging.";
     } else if (saved.length === 1) {
-      deviceTitle.textContent = `${saved[0].name} (Offline)`;
+      updateDisconnectedTitle();
       overlayHeading.textContent = `Reconnect ${saved[0].name}`;
       overlaySubtitle.textContent =
-        "Turn on Wireless Debugging in Developer Options on your Android device, then click Connect or pair another device.";
+        "Turn on Wireless Debugging in Developer Options on your Android device, then click Connect or Refresh.";
     } else if (saved.length > 1) {
-      deviceTitle.textContent = "Pixel Mirror";
+      updateDisconnectedTitle();
       overlayHeading.textContent = "Select an Android device";
       overlaySubtitle.textContent =
-        "Choose a saved device below, or scan Wi-Fi to pair and connect another Android device.";
+        "Choose a saved device below, or click Refresh to discover and pair another Android device.";
     } else {
-      deviceTitle.textContent = "Pixel Mirror";
+      updateDisconnectedTitle();
       overlayHeading.textContent = "Connect an Android device";
       overlaySubtitle.textContent =
         "Enable Wireless Debugging in Developer Options on your Android device (Android 11+), then pair once or connect automatically over Wi-Fi.";
@@ -370,9 +436,16 @@ function renderStatus(status: StatusResponse): void {
     }
 
     renderSavedDevices();
+    if (lastDiscovery) {
+      renderDiscoveredDevices(lastDiscovery);
+    }
   }
 
   syncAutoDiscovery(status.state);
+
+  if (droppedFromConnected) {
+    void runDiscovery(true, true);
+  }
 }
 
 function syncAutoDiscovery(state: StatusResponse["state"]): void {
@@ -384,7 +457,7 @@ function syncAutoDiscovery(state: StatusResponse["state"]): void {
         currentStatus &&
         (currentStatus.state === "disconnected" || currentStatus.state === "error")
       ) {
-        void runDiscovery(true);
+        void runDiscovery(true, false);
       }
     }, 4000);
   } else if (!shouldPoll && autoScanTimer !== null) {
@@ -393,45 +466,95 @@ function syncAutoDiscovery(state: StatusResponse["state"]): void {
   }
 }
 
-async function runDiscovery(silent = false): Promise<void> {
-  if (discoveryInFlight) return;
+async function runDiscovery(silent = false, forceRefresh = false): Promise<void> {
+  if (discoveryInFlight) {
+    if (!silent || forceRefresh) {
+      pendingDiscovery = {
+        silent: pendingDiscovery ? pendingDiscovery.silent && silent : silent,
+        forceRefresh: (pendingDiscovery?.forceRefresh ?? false) || forceRefresh,
+      };
+      if (!silent) {
+        setRefreshButtonBusy(true);
+      }
+    }
+    if (discoveryLoopPromise) {
+      await discoveryLoopPromise;
+    }
+    return;
+  }
+
   discoveryInFlight = true;
-  if (!silent) {
-    btnScan.disabled = true;
-    btnScan.textContent = "Scanning…";
-  }
-  try {
-    const res = await invoke<DiscoveryResult>("discover_devices", {
-      waitMs: silent ? 500 : 900,
-    });
-    renderDiscovery(res);
-  } catch (err) {
-    if (!silent) {
-      errorBanner.hidden = false;
-      errorBanner.textContent = String(err);
+  let currentSilent = silent;
+  let currentForce = forceRefresh;
+
+  const execute = async (): Promise<void> => {
+    try {
+      while (true) {
+        setRefreshButtonBusy(!currentSilent);
+        const epochAtStart = discoveryEpoch;
+        try {
+          const res = await invoke<DiscoveryResult>("discover_devices", {
+            waitMs: currentSilent ? 500 : 900,
+            forceRefresh: currentForce,
+          });
+          if (epochAtStart === discoveryEpoch) {
+            renderDiscovery(res);
+          }
+        } catch (err) {
+          if (!currentSilent) {
+            errorBanner.hidden = false;
+            errorBanner.textContent = String(err);
+          }
+        }
+
+        if (pendingDiscovery) {
+          const next = pendingDiscovery;
+          pendingDiscovery = null;
+          currentSilent = next.silent;
+          currentForce = next.forceRefresh;
+        } else {
+          break;
+        }
+      }
+    } finally {
+      discoveryInFlight = false;
+      discoveryLoopPromise = null;
+      setRefreshButtonBusy(false);
     }
-  } finally {
-    discoveryInFlight = false;
-    if (!silent) {
-      btnScan.disabled = false;
-      btnScan.textContent = "Scan Wi-Fi";
-    }
-  }
+  };
+
+  discoveryLoopPromise = execute();
+  await discoveryLoopPromise;
 }
 
-function renderDiscovery(res: DiscoveryResult): void {
-  lastDiscovery = res;
-  renderSavedDevices();
-
+function renderDiscoveredDevices(res: DiscoveryResult): void {
   connectList.innerHTML = "";
   const saved = getSavedDevices(currentStatus);
 
-  const hasConnect = res.connect_services.length > 0 || res.adb_devices.length > 0;
+  const unsavedConnectServices = res.connect_services.filter(
+    (svc) => !saved.some((p) => matchesSavedDevice(svc, p))
+  );
+
+  const seenEndpoints = new Set<string>();
+  for (const svc of res.connect_services) {
+    seenEndpoints.add(formatEndpoint(svc.host, svc.port));
+    seenEndpoints.add(`${svc.host}:${svc.port}`);
+  }
+
+  const unsavedAdbDevices = res.adb_devices.filter((dev) => {
+    if (dev.state !== "device") return false;
+    if (seenEndpoints.has(dev.serial)) return false;
+    if (saved.some((p) => matchesSavedAdbDevice(dev, p))) return false;
+    return true;
+  });
+
+  const hasConnect =
+    unsavedConnectServices.length > 0 || unsavedAdbDevices.length > 0;
   connectSection.hidden = !hasConnect;
 
-  for (const svc of res.connect_services) {
-    const matchedSaved = saved.find((p) => matchesSavedDevice(svc, p));
-    const displayName = svc.device_name || matchedSaved?.name || svc.instance_name;
+  for (const svc of unsavedConnectServices) {
+    const displayName = svc.device_name || svc.instance_name;
+    const endpoint = formatEndpoint(svc.host, svc.port);
 
     const item = document.createElement("div");
     item.className = "device-item";
@@ -445,23 +568,20 @@ function renderDiscovery(res: DiscoveryResult): void {
     name.textContent = displayName;
     const ep = document.createElement("div");
     ep.className = "device-ep";
-    ep.textContent = `${svc.host}:${svc.port}`;
+    ep.textContent = endpoint;
     meta.append(name, ep);
 
     const btn = document.createElement("button");
     btn.className = "btn btn-primary";
     btn.textContent = "Connect";
-    btn.onclick = () => void connectWithSerial(`${svc.host}:${svc.port}`);
+    btn.onclick = () => void connectWithSerial(endpoint, btn);
 
     row.append(meta, btn);
     item.append(row);
     connectList.append(item);
   }
 
-  const seenEndpoints = new Set(res.connect_services.map((s) => `${s.host}:${s.port}`));
-
-  for (const dev of res.adb_devices) {
-    if (seenEndpoints.has(dev.serial)) continue;
+  for (const dev of unsavedAdbDevices) {
     const item = document.createElement("div");
     item.className = "device-item";
     const row = document.createElement("div");
@@ -471,7 +591,7 @@ function renderDiscovery(res: DiscoveryResult): void {
     meta.className = "device-meta";
     const name = document.createElement("div");
     name.className = "device-name";
-    name.textContent = dev.model ? `${dev.model} (${dev.state})` : dev.serial;
+    name.textContent = dev.model || dev.serial;
     const ep = document.createElement("div");
     ep.className = "device-ep";
     ep.textContent = dev.serial;
@@ -480,12 +600,19 @@ function renderDiscovery(res: DiscoveryResult): void {
     const btn = document.createElement("button");
     btn.className = "btn btn-secondary";
     btn.textContent = "Connect";
-    btn.onclick = () => void connectWithSerial(dev.serial);
+    btn.onclick = () => void connectWithSerial(dev.serial, btn);
 
     row.append(meta, btn);
     item.append(row);
     connectList.append(item);
   }
+}
+
+function renderDiscovery(res: DiscoveryResult): void {
+  lastDiscovery = res;
+  renderSavedDevices();
+  updateDisconnectedTitle();
+  renderDiscoveredDevices(res);
 
   const pairingSig = res.pairing_services
     .map((s) => `${s.instance_name}@${s.host}:${s.port}`)
@@ -584,7 +711,7 @@ async function connectWithSerial(
   } catch (err) {
     errorBanner.hidden = false;
     errorBanner.textContent = String(err);
-    void runDiscovery();
+    void runDiscovery(true, true);
     return false;
   } finally {
     if (triggerBtn) {
@@ -602,7 +729,7 @@ async function bootstrap(): Promise<void> {
     connectedWarning.hidden = true;
   };
 
-  btnScan.onclick = () => void runDiscovery();
+  btnScan.onclick = () => void runDiscovery(false, true);
   btnAutoConnect.onclick = () => void connectWithSerial(null, btnAutoConnect);
 
   manualPairForm.onsubmit = async (ev) => {
@@ -697,7 +824,9 @@ async function bootstrap(): Promise<void> {
     try {
       const st = await invoke<StatusResponse>("disconnect_device");
       renderStatus(st);
-      await runDiscovery();
+      if (!discoveryInFlight) {
+        await runDiscovery(true, true);
+      }
     } catch (err) {
       errorBanner.hidden = false;
       errorBanner.textContent = String(err);
@@ -705,11 +834,18 @@ async function bootstrap(): Promise<void> {
   };
 
   tbUnpair.onclick = async () => {
-    const st = await invoke<StatusResponse>("unpair_device", {
-      serialId: currentStatus?.device?.serial_id ?? null,
-    });
-    renderStatus(st);
-    await runDiscovery();
+    try {
+      const st = await invoke<StatusResponse>("unpair_device", {
+        serialId: currentStatus?.device?.serial_id ?? null,
+      });
+      renderStatus(st);
+      if (!discoveryInFlight) {
+        await runDiscovery(true, true);
+      }
+    } catch (err) {
+      errorBanner.hidden = false;
+      errorBanner.textContent = String(err);
+    }
   };
 
   await listen<StatusResponse>("pixel-mirror://status", (ev) => {
@@ -723,7 +859,7 @@ async function bootstrap(): Promise<void> {
   renderStatus(status);
   videoPlayer.start(streamInfo.ws_url);
   if (status.state !== "connected") {
-    void runDiscovery();
+    void runDiscovery(false, true);
   }
 }
 
