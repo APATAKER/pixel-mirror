@@ -58,6 +58,7 @@ html, body {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  overflow: hidden;
   flex: 1;
 }
 
@@ -90,12 +91,15 @@ html, body {
   padding: 2px 7px;
   border-radius: 999px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .titlebar-actions {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
 }
 
 .win-btn {
@@ -148,6 +152,10 @@ html, body {
   justify-content: center;
 }
 
+.phone-bezel.connected-fit {
+  flex-shrink: 0;
+}
+
 .screen-viewport {
   position: relative;
   width: 100%;
@@ -175,7 +183,7 @@ html, body {
   inset: 0;
   padding: 16px;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   background: radial-gradient(circle at 50% 20%, rgba(14, 116, 144, 0.18), rgba(5, 8, 17, 0.96) 62%);
   overflow-y: auto;
@@ -188,6 +196,8 @@ html, body {
 .overlay-card {
   width: 100%;
   max-width: 340px;
+  margin: auto 0;
+  padding-bottom: 8px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -418,7 +428,7 @@ input:focus, select:focus {
 }
 
 .toolbar-wrap {
-  padding: 4px 12px 10px;
+  padding: 4px 8px 10px;
   display: flex;
   justify-content: center;
   flex-shrink: 0;
@@ -426,8 +436,10 @@ input:focus, select:focus {
 
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 2px;
+  justify-content: center;
+  gap: 4px 2px;
   padding: 4px 6px;
   border-radius: 14px;
   background: rgba(17, 24, 39, 0.88);
@@ -435,12 +447,14 @@ input:focus, select:focus {
   border: 1px solid rgba(148, 163, 184, 0.2);
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4);
   max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow: visible;
 }
 
-.toolbar::-webkit-scrollbar {
-  display: none;
+.tb-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .tb-btn {
@@ -488,11 +502,18 @@ input:focus, select:focus {
 
 .tb-select {
   height: 26px;
+  max-width: 84px;
   padding: 0 6px;
   font-size: 11px;
   border-radius: 7px;
   background: rgba(30, 41, 59, 0.9);
   cursor: pointer;
+}
+
+@media (max-width: 405px) {
+  .tb-sep-split {
+    display: none;
+  }
 }
 
 .connected-warning {

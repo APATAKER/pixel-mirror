@@ -99,46 +99,55 @@
 
       <footer class="toolbar-wrap">
         <div class="toolbar" role="toolbar" aria-label="Device controls">
-          <button id="tb-back" class="tb-btn" title="Back (Esc)">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
-          </button>
-          <button id="tb-home" class="tb-btn" title="Home">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/></svg>
-          </button>
-          <button id="tb-recents" class="tb-btn" title="Recents">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-          </button>
+          <div class="tb-group">
+            <button id="tb-back" class="tb-btn" title="Back (Esc)">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+            </button>
+            <button id="tb-home" class="tb-btn" title="Home">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/></svg>
+            </button>
+            <button id="tb-recents" class="tb-btn" title="Recents">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+            </button>
 
-          <span class="tb-sep"></span>
+            <span class="tb-sep"></span>
 
-          <button id="tb-screen" class="tb-btn" title="Toggle Device Screen On/Off">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>
-          </button>
-          <button id="tb-audio" class="tb-btn" title="Toggle Device Audio">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
-          </button>
-          <button id="tb-clipboard" class="tb-btn" title="Toggle Clipboard Sync (Phone Link safe)">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="4" width="10" height="14" rx="2"/><path d="M6 8H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-1"/></svg>
-          </button>
+            <button id="tb-screen" class="tb-btn" title="Toggle Device Screen On/Off">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>
+            </button>
+            <button id="tb-audio" class="tb-btn" title="Toggle Device Audio">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+            </button>
+            <button id="tb-clipboard" class="tb-btn" title="Toggle Clipboard Sync (Phone Link safe)">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="4" width="10" height="14" rx="2"/><path d="M6 8H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-1"/></svg>
+            </button>
+          </div>
 
-          <span class="tb-sep"></span>
+          <span class="tb-sep tb-sep-split"></span>
 
-          <select id="tb-preset" class="tb-select" title="Stream Quality Preset">
-            <option value="native">Native Full</option>
-            <option value="sharp">Sharp 1440p</option>
-            <option value="balanced" selected>Balanced 1080p</option>
-            <option value="low-bandwidth">Low 720p</option>
-          </select>
+          <div class="tb-group">
+            <select id="tb-preset" class="tb-select" title="Stream Quality Preset">
+              <option value="native">Native</option>
+              <option value="sharp">1440p</option>
+              <option value="balanced" selected>1080p</option>
+              <option value="low-bandwidth">720p</option>
+            </select>
 
-          <button id="tb-fullscreen" class="tb-btn" title="Toggle Fullscreen">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
-          </button>
-          <button id="tb-disconnect" class="tb-btn" title="Disconnect &amp; Switch Device">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
-          </button>
-          <button id="tb-unpair" class="tb-btn tb-danger" title="Forget Current Device">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
-          </button>
+            <span class="tb-sep"></span>
+
+            <button id="tb-fit" class="tb-btn" title="Fit Window to Screen (Ctrl+0)" aria-label="Fit Window to Screen">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V5a1 1 0 0 1 1-1h4"/><path d="M20 9V5a1 1 0 0 0-1-1h-4"/><path d="M4 15v4a1 1 0 0 0 1 1h4"/><path d="M20 15v4a1 1 0 0 1-1 1h-4"/><rect x="8" y="8" width="8" height="8" rx="1"/></svg>
+            </button>
+            <button id="tb-fullscreen" class="tb-btn" title="Toggle Fullscreen">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+            </button>
+            <button id="tb-disconnect" class="tb-btn" title="Disconnect &amp; Switch Device">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
+            </button>
+            <button id="tb-unpair" class="tb-btn tb-danger" title="Forget Current Device">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+            </button>
+          </div>
         </div>
       </footer>
     </div>

@@ -27,6 +27,8 @@ export class VideoPlayer {
 
   private frameCount = 0;
   private lastFpsTs = performance.now();
+  private lastReportedWidth = 0;
+  private lastReportedHeight = 0;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -58,6 +60,8 @@ export class VideoPlayer {
     this.hardwareFallback = false;
     this.frameCount = 0;
     this.lastFpsTs = performance.now();
+    this.lastReportedWidth = 0;
+    this.lastReportedHeight = 0;
     if (this.decoder) {
       try {
         this.decoder.close();
@@ -133,6 +137,8 @@ export class VideoPlayer {
         } else if (!this.decoder) {
           this.configureDecoder(this.configuredCodec);
         }
+        this.lastReportedWidth = meta.width;
+        this.lastReportedHeight = meta.height;
         this.onDimensions(meta);
       } catch {
         // Ignore malformed meta packet
@@ -222,6 +228,20 @@ export class VideoPlayer {
           ) {
             this.canvas.width = frame.displayWidth;
             this.canvas.height = frame.displayHeight;
+          }
+          if (
+            frame.displayWidth > 0 &&
+            frame.displayHeight > 0 &&
+            (frame.displayWidth !== this.lastReportedWidth ||
+              frame.displayHeight !== this.lastReportedHeight)
+          ) {
+            this.lastReportedWidth = frame.displayWidth;
+            this.lastReportedHeight = frame.displayHeight;
+            this.onDimensions({
+              width: frame.displayWidth,
+              height: frame.displayHeight,
+              orientation: frame.displayWidth > frame.displayHeight ? "landscape" : "portrait",
+            });
           }
           this.ctx.drawImage(frame, 0, 0, this.canvas.width, this.canvas.height);
           this.tickFps();
